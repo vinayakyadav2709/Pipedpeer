@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+# gcp_test.sh: case table for scripts/campaign/gcp (quota, vms, nothing-left,
+# shape, run-paper run/resume/stop, Ray watchdog, local backend). A fake
+# gcloud on PATH records every call and serves canned state; a fake tc keeps
+# qdiscs in a file; the campaign scripts run-paper calls are stubs. Nothing
+# here reaches a cloud, a container runtime or the real lab.
+# shellcheck disable=SC2016,SC2030,SC2031,SC2317
+set -uo pipefail
+
+REPO="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+GCP="$REPO/scripts/campaign/gcp"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/pipedpeer-campaign-tests"
+mkdir -p "$STATE"
+ROOT="$(mktemp -d "$STATE/gcp-test.XXXXXX")"
+trap '[[ ${LAB_TEST_KEEP:-0} == 1 ]] || rm -rf "$ROOT"' EXIT
+pass=0 fail=0
+ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$1"; }
+bad() { fail=$((fail + 1)); printf 'FAIL %s -- %s\n' "$1" "$2"; }
+ORIG_PATH="$PATH"
+
+# newcase: fresh dirs, fake gcloud and tc first on PATH, empty project.
+newcase() {
+	T="$(mktemp -d "$ROOT/case.XXXXXX")"
+	FAKE="$T/gcp"
+	mkdir -p "$T/bin" "$FAKE" "$T/lab"
+	: >"$FAKE/calls"
+	for f in instances disks networks subnets firewalls routers addresses images snapshots sas; do : >"$FAKE/$f"; done
+	export FAKE T
+	export PATH="$T/bin:$ORIG_PATH"
+	export LAB_RESULTS="$T/lab" GCP_PROJECT=demo GCP_LOG="$T/gcp.log" GCP_PIN_COMMIT=abc123
+	export GCP_POLL_S=0 GCP_DRIVER_IP=10.80.1.3 GCP_LABPC_SHA256=0000
+	cat >"$T/bin/gcloud" <<'FAKEG'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FAKE/calls"
+zone="" type=""
+for a in "$@"; do case "$a" in --zone=*) zone="${a#--zone=}" ;; --machine-type=*) type="${a#--machine-type=}" ;; esac; done
+case "$1 $2 $3" in
+"config get project") echo demo ;;
+"compute instances list") cat "$FAKE/instances" ;;
+"compute instances create")
+	n=$(($(wc -l <"$FAKE/instances") + 10))
+	printf '%s\t%s\t10.80.1.%s\tRUNNING\n' "$4" "$zone" "$n" >>"$FAKE/instances"
+	printf '%s\t%s\n' "$4" "$zone" >>"$FAKE/disks" ;;
+"compute instances delete")
+	shift 3
+	for a in "$@"; do case "$a" in --*) ;; *)
+		awk -F'\t' -v n="$a" '$1 != n' "$FAKE/instances" >"$FAKE/i.tmp"; mv "$FAKE/i.tmp" "$FAKE/instances"
+		awk -F'\t' -v n="$a" '$1 != n' "$FAKE/disks" >"$FAKE/d.tmp"; mv "$FAKE/d.tmp" "$FAKE/disks" ;; esac; done ;;
+"compute instances get-serial-port-output")
+	if [[ -f "$FAKE/serial-$4" ]]; then cat "$FAKE/serial-$4"; else
+		echo "startup-script: LAB-PC host=$4 ip=10.80.1.9 user=lab cores=4 ram_gib=16"; fi ;;
+"compute disks list") cat "$FAKE/disks" ;;
+"compute networks list") cat "$FAKE/networks" ;;
+"compute networks subnets") cat "$FAKE/subnets" ;;
+"compute firewall-rules list") cat "$FAKE/firewalls" ;;
+"compute routers list") cat "$FAKE/routers" ;;
+"compute addresses list") cat "$FAKE/addresses" ;;
+"compute images list") cat "$FAKE/images" ;;
+"compute snapshots list") cat "$FAKE/snapshots" ;;
+"iam service-accounts list") cat "$FAKE/sas" ;;
+"compute regions describe") cat "$FAKE/quota-$4" 2>/dev/null ;;
+"compute project-info describe") cat "$FAKE/quota-global" 2>/dev/null ;;
+esac
+exit 0
+FAKEG
+	cat >"$T/bin/tc" <<'FAKETC'
+#!/usr/bin/env bash
+# fake tc: qdisc replace/add/del/show on $FAKE/tc-<dev>, one line per qdisc
+q="$FAKE/tc-$4"; touch "$q"
+case "$2" in
+replace) shift 4; if [[ $1 == root ]]; then k="$2"; [[ $2 == handle ]] && k="$4"; shift; echo "qdisc $k 1: root $*" >"$q"; fi ;;
+add) shift 4; echo "qdisc netem 10: $*" >>"$q" ;;
+del) if [[ ! -s $q ]]; then echo "Error: Cannot delete qdisc with handle of zero." >&2; exit 2; fi; : >"$q" ;;
+show) if [[ -s $q ]]; then sed 's/rate \([0-9]*\)mbit/rate \1Mbit/' "$q"; else echo "qdisc fq_codel 0: root refcnt 2"; fi ;;
+esac
+FAKETC
+	chmod +x "$T/bin/gcloud" "$T/bin/tc"
+}
+ncalls() { grep -c -- "$1" "$FAKE/calls" || true; }
+
+quota_all_ok() {
+	for r in us-central1 us-east1 us-west1; do
+		printf 'T2D_CPUS\t24.0\t0.0\nCPUS\t24.0\t0.0\nSSD_TOTAL_GB\t500.0\t0.0\nDISKS_TOTAL_GB\t4096.0\t0.0\nIN_USE_ADDRESSES\t8.0\t0.0\n' >"$FAKE/quota-$r"
+	done
+	printf 'CPUS_ALL_REGIONS\t32.0\t0.0\nNETWORKS\t5.0\t1.0\n' >"$FAKE/quota-global"
+}
+
+# --- quota ------------------------------------------------------------------
+newcase; quota_all_ok
+out="$(bash "$GCP/run-paper.sh" quota 2>&1)"; rc=$?
+if [[ $rc == 0 && $(grep -c '^OK ' <<<"$out") -ge 8 && $out != *LOW* ]]; then ok "quota all >= need: OK lines, exit 0"
+else bad "quota all >= need" "rc=$rc out=$out"; fi
+
+newcase; quota_all_ok
+sed -i 's/^T2D_CPUS.*/T2D_CPUS\t0.0\t0.0/' "$FAKE/quota-us-east1"
+out="$(bash "$GCP/run-paper.sh" quota 2>&1)"; rc=$?
+line="$(grep '^LOW ' <<<"$out")"
+if [[ $rc == 2 && $line == *us-east1* && $line == *T2D_CPUS* && $line == *have=0* && $line == *need=4* && $line == *zone-delay* ]]; then
+	ok "T2D_CPUS us-east1 = 0: LOW line with region, have, need, fallback; exit 2"
+else bad "T2D_CPUS us-east1 = 0" "rc=$rc out=$out"; fi
+
+# --- vms --------------------------------------------------------------------
+newcase
+bash "$GCP/vms.sh" create uneven zone >/dev/null 2>&1
+first="$(ncalls 'compute instances create')"
+bash "$GCP/vms.sh" create uneven zone >/dev/null 2>&1
+second=$(($(ncalls 'compute instances create') - first))
+if [[ $first == 5 && $second == 0 ]]; then ok "vms.sh create twice: second call creates nothing"
+else bad "vms.sh create twice" "first=$first second=$second"; fi
+if grep -q -- '--max-run-duration=16h' "$FAKE/calls" && grep -q -- '--instance-termination-action=DELETE' "$FAKE/calls"; then
+	ok "vms.sh create sets the run-duration backstop"
+else bad "vms.sh create backstop" "$(grep create "$FAKE/calls" | head -1)"; fi
+
+newcase
+printf 'pp-pc00\tus-central1-a\t10.80.1.2\tRUNNING\npp-pc03\tus-west1-b\t10.80.3.2\tRUNNING\nother-vm\tus-central1-a\t10.0.0.2\tRUNNING\npp-driver\tus-central1-a\t10.80.1.3\tRUNNING\n' >"$FAKE/instances"
+bash "$GCP/vms.sh" delete --measured >/dev/null 2>&1
+del="$(grep 'compute instances delete' "$FAKE/calls")"
+if [[ $del == *pp-pc00* && $del == *pp-pc03* && $del != *other-vm* && $del != *pp-driver* ]] && grep -q other-vm "$FAKE/instances"; then
+	ok "vms.sh delete: exactly config names; foreign VM and driver untouched"
+else bad "vms.sh delete" "$del"; fi
+
+# --- nothing-left -----------------------------------------------------------
+newcase
+printf 'pp-pc03\tus-west1-b\n' >"$FAKE/disks"
+printf 'default\n' >"$FAKE/networks"
+out="$(bash "$GCP/nothing-left.sh" 2>&1)"; rc=$?
+if [[ $rc == 1 && $out == *"LEFT disk pp-pc03"* ]]; then ok "nothing-left with a stray disk of ours: exit 1, lists it"
+else bad "nothing-left stray disk" "rc=$rc out=$out"; fi
+
+newcase
+printf 'default\n' >"$FAKE/networks"
+printf 'other-vm\tus-central1-a\t10.0.0.2\tRUNNING\n' >"$FAKE/instances"
+printf 'other-vm\tus-central1-a\n' >"$FAKE/disks"
+out="$(bash "$GCP/nothing-left.sh" 2>&1)"; rc=$?
+if [[ $rc == 0 && $out == *"FOREIGN instance other-vm"* && $out == *"FOREIGN network default"* && $out == *NOTHING-LEFT* ]]; then
+	ok "nothing-left with only foreign resources: exit 0, lists them as foreign"
+else bad "nothing-left foreign only" "rc=$rc out=$out"; fi
+
+# --- shape ------------------------------------------------------------------
+newcase
+export SHAPE_SUDO=""
+bash "$GCP/shape.sh" apply cable --iface eth9 >/dev/null 2>&1
+bash "$GCP/shape.sh" apply cable --iface eth9 >/dev/null 2>&1
+out="$(bash "$GCP/shape.sh" show --iface eth9 2>&1)"
+nq="$(grep -c root "$FAKE/tc-eth9")"
+if [[ $nq == 1 && $out == "SHAPE cable rate=20mbit delay_ms=0 iface=eth9" ]]; then ok "shape apply cable twice, show: one qdisc, SHAPE cable rate=20mbit delay_ms=0"
+else bad "shape apply cable twice" "nq=$nq out=$out tc=$(cat "$FAKE/tc-eth9")"; fi
+
+newcase
+bash "$GCP/shape.sh" apply fibre --iface eth9 --delay-ms 20 >/dev/null 2>&1
+out="$(bash "$GCP/shape.sh" show --iface eth9 2>&1)"
+if [[ $out == "SHAPE fibre rate=100mbit delay_ms=20 iface=eth9" ]]; then ok "shape apply fibre --delay-ms 20: rate and delay shown"
+else bad "shape fibre delay" "out=$out tc=$(cat "$FAKE/tc-eth9")"; fi
+
+newcase
+bash "$GCP/shape.sh" clear --iface eth9 >/dev/null 2>&1; rc=$?
+out="$(bash "$GCP/shape.sh" show --iface eth9 2>&1)"
+if [[ $rc == 0 && $out == "SHAPE lan rate=none delay_ms=0 iface=eth9" ]]; then ok "shape clear on an unshaped iface: exit 0"
+else bad "shape clear unshaped" "rc=$rc out=$out"; fi
+
+newcase
+PATH="$T/bin:/usr/bin:/bin"; rm -f "$T/bin/tc"
+out="$(PATH="$T/bin" /bin/bash "$GCP/shape.sh" show --iface eth9 2>&1)"; rc=$?
+export PATH="$T/bin:$ORIG_PATH"
+if [[ $rc == 2 ]]; then ok "shape with no tc: exit 2"; else bad "shape no tc" "rc=$rc out=$out"; fi
+
+# --- run-paper run: stub campaign -------------------------------------------
+# stubcamp: a campaign dir whose scripts only log; behaviour via STUB_* env.
+stubcamp() {
+	S="$T/camp"
+	mkdir -p "$S"
+	cat >"$S/lib.sh" <<'EOF'
+LAB="${LAB_RESULTS}"
+lab_log() { printf '%s\n' "$*" >>"$LAB/campaign.log"; }
+lab_ssh_config_write() { echo "lib ssh_config" >>"$T/steps.log"; }
+lab_ssh() { echo "lib ssh $*" >>"$T/steps.log"; }
+lab_rsync() { echo "lib rsync $*" >>"$T/steps.log"; }
+lab_fanout() { echo "lib fanout $1 $3" >>"$T/steps.log"; }
+EOF
+	for s in install pins venv calibrate network e5 e23 cluster inventory clocks serve collect; do
+		cat >"$S/$s.sh" <<EOF
+#!/usr/bin/env bash
+echo "$s \$*" >>"\$T/steps.log"
+[[ -f "\$T/hook-$s" ]] && source "\$T/hook-$s"
+exit 0
+EOF
+		chmod +x "$S/$s.sh"
+	done
+	printf 'echo "id,ip,iperf_mbps,rtt_avg_ms,rtt_mdev_ms,tcp4242,doctor_ok" >"$LAB_RESULTS/network.csv"\n' >"$T/hook-network"
+	export RP_CAMPAIGN_DIR="$S" RP_ON_DRIVER=1 RP_STATE="$T/state" RP_SHAPE_SHOW_CMD=true
+}
+nsteps() { grep -c -- "$1" "$T/steps.log" || true; }
+
+newcase; stubcamp
+cat >"$T/hook-e23" <<'EOF'
+if [[ ! -f "$T/killed" ]] && grep -q '^even' "$LAB_RESULTS/sets.tsv"; then touch "$T/killed"; kill -9 "$RP_PID"; sleep 1; fi
+EOF
+GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out1" 2>&1; rc1=$?
+c1="$(ncalls "instances create pp-pc01")"
+GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out2" 2>&1; rc2=$?
+if [[ -f $T/killed && $rc1 != 0 && $rc2 == 0 && $(nsteps '^e23') == 3 && $(ncalls "instances create pp-pc01") == "$c1" && $(nsteps '^install') == 2 && $(nsteps '^calibrate') == 1 ]]; then
+	ok "run killed mid-way and restarted: resumes; finished steps not repeated"
+else bad "run resume" "rc1=$rc1 rc2=$rc2 e23=$(nsteps '^e23') install=$(nsteps '^install') cal=$(nsteps '^calibrate') out2=$(tail -3 "$T/out2")"; fi
+if [[ $(grep -c . "$LAB_RESULTS/sets.tsv") == 2 && $(head -1 "$LAB_RESULTS/sets.tsv") == $'set\tpcs\tlayout' && -s "$LAB_RESULTS/profiles.tsv" ]]; then ok "run writes sets.tsv (header + current set) and profiles.tsv"
+else bad "sets.tsv" "$(cat "$LAB_RESULTS/sets.tsv")"; fi
+if [[ $(ncalls 'instances create pp-pc00') -ge 1 && -z "$(awk -F'\t' '$1 ~ /^pp-pc/' "$FAKE/instances")" ]] && ! grep -q 'delete.*pp-driver' "$FAKE/calls"; then ok "run end: measured VMs deleted, driver kept"
+else bad "run end delete" "$(cat "$FAKE/instances")"; fi
+
+if grep -q 'raw/run.zone.uneven' <<<"$(grep 'lib rsync' "$T/steps.log")" && [[ -f "$LAB_RESULTS/raw/run.zone.uneven/driver.txt" ]] && grep -q 'run.zone.uneven.raw' "$T/state/timeline.tsv"; then
+	ok "run keeps raw evidence per set (facts, journals, samples pulled) with a UTC step timeline"
+else bad "raw evidence" "$(grep 'lib rsync' "$T/steps.log" | head -2)"; fi
+
+newcase; stubcamp
+printf 'echo "FAILED pc01: apt lock held"; echo "FAILED pc02: apt lock held"; echo "FAILED pc03: apt lock held"; exit 1\n' >"$T/hook-install"
+GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
+if [[ $rc == 3 ]] && grep -q 'STOP' "$LAB_RESULTS/BLOCKERS.md" && grep -q 'apt lock held' "$LAB_RESULTS/BLOCKERS.md" &&
+	[[ $(nsteps '^e23') == 0 && -z "$(awk -F'\t' '$1 ~ /^pp-pc/' "$FAKE/instances")" ]] && ! grep -q 'delete.*pp-driver' "$FAKE/calls"; then
+	ok "same install error on 3 VMs in a row: stops, BLOCKERS.md, measured VMs deleted"
+else bad "3 errors stop" "rc=$rc e23=$(nsteps '^e23') blockers=$(cat "$LAB_RESULTS/BLOCKERS.md" 2>/dev/null) inst=$(cat "$FAKE/instances")"; fi
+
+# --- Ray watchdog -------------------------------------------------------------
+newcase; stubcamp
+printf 'pc00\t10.80.1.2\tlab\npc01\t10.80.1.3\tlab\n' >"$LAB_RESULTS/hosts.tsv"
+export RAYWATCH_CHECK_CMD="false" RAYWATCH_RESTART_CMD="echo restart >>$T/steps.log" RAYWATCH_INTERVAL=1 RAYWATCH_TIMEOUT=1
+bash "$GCP/raywatch.sh" guard GT50_10-ray -- sleep 3 >"$T/out" 2>&1; rc=$?
+if [[ $rc == 3 && $(grep -c 'RAY-STALL' "$LAB_RESULTS/BLOCKERS.md") -ge 1 ]] && grep -q 'GT50_10-ray.*skipped' "$LAB_RESULTS/BLOCKERS.md" && [[ $(nsteps '^restart') == 1 ]]; then
+	ok "Ray status times out twice on one point: RAY-STALL logged, arm skipped (exit 3), run continues"
+else bad "ray stall" "rc=$rc blockers=$(cat "$LAB_RESULTS/BLOCKERS.md" 2>/dev/null) restarts=$(nsteps '^restart')"; fi
+export RAYWATCH_CHECK_CMD="true"
+bash "$GCP/raywatch.sh" guard GT50_10-ray -- true >"$T/out" 2>&1; rc=$?
+if [[ $rc == 0 ]]; then ok "Ray healthy: guarded point runs, exit 0"; else bad "ray healthy" "rc=$rc"; fi
+unset RAYWATCH_CHECK_CMD RAYWATCH_RESTART_CMD RAYWATCH_INTERVAL RAYWATCH_TIMEOUT
+
+# --- local backend ------------------------------------------------------------
+newcase; stubcamp
+unset RP_ON_DRIVER
+cat >"$T/ubulab" <<'EOF'
+#!/usr/bin/env bash
+echo "ubulab $*" >>"$T/steps.log"
+EOF
+chmod +x "$T/ubulab"
+export RP_LOCAL_LAB="$T/ubulab" RP_LOCAL_EXEC="bash -c" RP_LOCAL_CAMP="$S" RP_LOCAL_LAB_RESULTS="$LAB_RESULTS" RP_LOCAL_GCP="$GCP"
+RUN_PAPER_BACKEND=local GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
+RUN_PAPER_BACKEND=local bash "$GCP/run-paper.sh" quota >>"$T/out" 2>&1
+RUN_PAPER_BACKEND=local bash "$GCP/run-paper.sh" nothing-left >>"$T/out" 2>&1
+if [[ $rc == 0 && ! -s "$FAKE/calls" && $(nsteps '^ubulab up') -ge 1 && $(nsteps '^e23') -ge 1 ]]; then ok "RUN_PAPER_BACKEND=local: no gcloud call at all"
+else bad "local backend" "rc=$rc calls=$(cat "$FAKE/calls") out=$(tail -5 "$T/out")"; fi
+unset RP_LOCAL_LAB RP_LOCAL_EXEC RP_LOCAL_CAMP RP_LOCAL_LAB_RESULTS RP_LOCAL_GCP
+
+printf '\n%s passed, %s failed\n' "$pass" "$fail"
+((fail == 0))

@@ -1,0 +1,91 @@
+# GCP measurements for the paper
+
+These scripts run the paper's measurements (E23 gate sweep, E5 environment
+shipping, network baselines) on Google Compute Engine and remove everything
+afterwards. Everything is driven by one command, `run-paper.sh`, started from
+a checkout in Cloud Shell. The long phases run on a small driver VM under
+`systemd --user`, so the browser can be closed while they run.
+
+## Machines and links
+
+All names, sizes and places are in `config.sh`.
+
+- Driver `pp-driver` (e2-standard-2, us-central1): holds the checkout, builds
+  pipedpeer, serves `lab-pc.sh` to the lab VMs, runs the campaign harness.
+- Submitter `pp-pc00` (t2d-standard-4, 16 GB; Ray head), kept for the whole run.
+- Uneven set: peers of 8, 4, 2 and 1 vCPUs (`pp-pc01`..`pp-pc04`).
+  Even set: three 4-vCPU peers (`pp-pc05`..`pp-pc07`). Sets run one at a time.
+- Layout `zone`: everything in one us-central1 zone, profile lan (unshaped).
+  Layout `regions`: peers spread over us-central1, us-east1 and us-west1 (real
+  inter-region delay), profiles fibre (100 Mbit/s egress) and cable (20 Mbit/s),
+  shaped with `shape.sh` (tc tbf). Fallback `zone-delay` adds netem delay
+  (20 ms fibre, 30 ms cable) in one zone when the other regions have no quota.
+  Shaped links are emulated in every layout and labelled so.
+- Ubuntu 24.04, 30 GB pd-balanced, on demand, no external addresses (Cloud
+  NAT per region for downloads), ssh only through IAP. Every measured VM has
+  `--max-run-duration=16h --instance-termination-action=DELETE`; the driver 48h.
+
+## Subcommands
+
+| Command | What it does | Wall time (estimate) |
+|---|---|---|
+| `run-paper.sh quota` | read-only; `OK`/`LOW` per quota metric with the need and the fallback; exit 2 if any LOW | 1 min |
+| `run-paper.sh up` | APIs, VPC/subnets/firewall/NAT, driver service account, driver VM, checkout at `GCP_PIN_COMMIT`, driver tools, `serve.sh`; ends with `UP-OK` | 15-25 min |
+| `run-paper.sh smoke` | starts the smoke on the driver: pc00 + 2 peers in two regions, cable, GT50_10 x all arms x 1 repeat, E5 once, then deletes the 3 VMs | ~1 h |
+| `run-paper.sh run` | starts the full run on the driver: per layout and set, create VMs, wait for `LAB-PC` lines, install, venv, calibrate, network baseline per profile, E5 once per layout, E23, raw evidence, delete the set; resumable | <= 10 h |
+| `run-paper.sh status` | one screen: phase, runs done/total, ETA, last error, Ray state and stalls, BLOCKERS, cost estimate | seconds |
+| `run-paper.sh fetch` | `collect.sh` and one tarball on the driver, copied to Cloud Shell; prints the `cloudshell download` line | 5-10 min |
+| `run-paper.sh down` | deletes every VM of ours, the driver, routers/NATs, firewall rules, subnets, VPC and the driver service account | 5-10 min |
+| `run-paper.sh nothing-left` | lists every resource; exit 0 and `NOTHING-LEFT` only when none of ours remain | 1 min |
+
+Wall times are estimates until the local rehearsal measures them.
+
+## Guard rails
+
+- Every step is recorded when it finishes (`results/lab/gcp-run/done/`), so
+  `run` after a crash or a driver reboot resumes at the first unfinished step.
+  Inside E23 and E5 the harness skips runs already in `runs.jsonl`.
+- The same error three times in a row, or a cost estimate above
+  `GCP_COST_STOP_INR` (18,000 INR), stops the run: `results/lab/BLOCKERS.md`
+  gets a `STOP` line, the raw evidence of the current set is pulled, and the
+  measured VMs are deleted. The driver stays so `fetch` still works.
+- Ray watchdog (`raywatch.sh`): before each Ray point and every 30 s during it,
+  `ray status` must answer within 60 s. A stall logs `RAY-STALL` with the
+  head's memory numbers to BLOCKERS.md, restarts Ray via `cluster.sh` and
+  retries the point once; a second stall skips the Ray arm for that point.
+  E23 opts in by wrapping its Ray runs with `$E23_RAY_GUARD guard <point> --`.
+- Create is idempotent (an existing VM of the same name is reused); delete
+  only ever touches names listed in `config.sh`.
+
+## What a run keeps
+
+Raw files are kept; CSVs are derived from them, never the only copy. The
+`fetch` tarball holds `results/lab/`, including:
+
+- per run: the run directory fetched from the submitter (stdout/stderr,
+  exit code, `receipt.json`) and its `runs.jsonl` line with UTC start/end;
+- per set (`raw/<mode>.<layout>.<set>/<pc>/`): machine facts (lscpu, nproc,
+  memory, kernel, cgroup version, OS release, GCE machine type, zone, image),
+  tool versions (pipedpeer, Python, Ray, Dask, numpy/pandas/sklearn, Nix), the
+  driver's commit, 1 s samples (vmstat with steal time, Ray head memory), user
+  and kernel journals for the set's window (daemon, Ray, Dask, run units, OOM
+  lines), Ray session logs, and the PC's run directories, all compressed;
+- per profile: the `SHAPE` line of every PC, `network-<layout>-<set>-<profile>.csv`
+  (iperf3 and ping from the submitter) and a raw all-pairs ping matrix
+  (`raw/net-<layout>-<set>-<profile>/`);
+- the step timeline in UTC (`raw/timeline-utc.tsv`), the driver's journal,
+  `gcp-vm-events.tsv` (VM lifetimes) and `cost-estimate.txt`.
+
+## Files
+
+`config.sh` (all names and sizes), `common.sh` (helpers), `quota.sh`,
+`net.sh up|down`, `vms.sh create|wait|delete|status`, `startup.sh` (VM
+startup script: fetches and checks `lab-pc.sh`, prints `LAB-PC` or
+`LAB-SETUP-ERROR` on the serial console), `hosts.sh` (hosts.tsv, sets.tsv,
+profiles.tsv), `shape.sh apply|clear|show`, `raywatch.sh check|guard`,
+`rawcapture.sh facts|sampler-start|pull`, `driver-setup.sh`,
+`nothing-left.sh`, `run-paper.sh`. Tests: `scripts/campaign/test/gcp_test.sh`
+(fake gcloud and tc; no cloud access).
+
+`RUN_PAPER_BACKEND=local` runs the same steps against the
+`test-ubuntu-lab.sh` containers and never calls gcloud.
