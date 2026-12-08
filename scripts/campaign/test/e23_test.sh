@@ -10,6 +10,9 @@
 #  8 --estimate with a 14 h grid -> the cuts in the fixed order and the new total
 #  9 layout=regions -> layout=regions, emulated=1 off lan, 0 on unshaped lan
 # 10 the Ray guard: exit 3 skips the point's Ray arm and logs RAY-STALL
+# 11 floor ablation (ABL-1): 0.25x / 4x arms on uneven x lan/cable x the 5 floor points only,
+#    their command sets PIPEDPEER_POOL_MIN_WORK and is not forced, rows carry gate fields,
+#    --estimate prints their hours (<= 1.5 h); E23_ABLATION=0 removes them
 set -euo pipefail
 
 REPO="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
@@ -149,8 +152,9 @@ runs="$(grep -c '^RUN ' <<<"$out" || true)"
 uniq_runs="$({ grep '^RUN ' <<<"$out" || true; } | sort -u | wc -l)"
 [[ "$runs" == "$uniq_runs" ]] || pnote "duplicate RUN lines ($runs vs $uniq_runs unique)"
 # 2 sets x 3 profiles x 18 workloads; arms: 5 (16 workloads), 3 (SVD x2),
-# ray-pool on uneven x fibre x 9 GT points; every arm once per (set, profile, workload)
-want=$((2 * 3 * (16 * 5 + 2 * 3) + 9))
+# ray-pool on uneven x fibre x 9 GT points; the floor ablation (2 arms) on uneven x
+# lan/cable x 5 points; every arm once per (set, profile, workload)
+want=$((2 * 3 * (16 * 5 + 2 * 3) + 9 + 2 * 5 * 2))
 [[ "$runs" == "$want" ]] || pnote "RUN lines $runs, want $want"
 grep -q '^RUN uneven fibre GT5_2 ray-pool$' <<<"$out" || pnote "no ray-pool on uneven fibre GT5_2"
 grep -q '^RUN even fibre GT5_2 ray-pool$' <<<"$out" && pnote "ray-pool on the even set"
@@ -313,6 +317,41 @@ grep -q 'RAY-STALL' "$d/BLOCKERS.md" 2>/dev/null || pnote "no RAY-STALL in BLOCK
 grep -q 'python baselines/sweep_ray.py' "$d/events.log" && pnote "ray ran despite the guard"
 grep -q 'python baselines/sweep_dask.py' "$d/events.log" || pnote "dask did not run"
 verdict "Ray guard exit 3: Ray arm skipped for the point, RAY-STALL logged"
+
+# ---- Case 11: the floor ablation
+d="$(newdir)"
+setup_lab "$d" 2
+printf 'set\tpcs\tlayout\nuneven\tpc00,pc01\tzone\neven\tpc00,pc01\tzone\n' >"$d/sets.tsv"
+printf 'profile\tdelay_ms\nlan\t0\nfibre\t0\ncable\t0\n' >"$d/profiles.tsv"
+out="$(cd "$REPO" && E23_BUDGET_H=1000 bash "$CAMP/e23.sh" --dry-run 2>&1)" || pnote "dry exit $?"
+abl="$(grep -E '^RUN .* pipedpeer-mw(025x|4x)$' <<<"$out" || true)"
+[[ "$(wc -l <<<"$abl")" == 20 ]] || pnote "ablation RUN lines: $(wc -l <<<"$abl"), want 20"
+grep -qE '^RUN uneven (lan|cable) (GT5_2|GT50_2|GT500_2|A821|GT50_10) ' <<<"$abl" || pnote "no ablation on the floor points"
+grep -qvE '^RUN uneven (lan|cable) (GT5_2|GT50_2|GT500_2|A821|GT50_10) ' <<<"$abl" && pnote "ablation off the floor points: $(grep -vE '^RUN uneven (lan|cable) ' <<<"$abl" | head -2)"
+est="$(grep '^E23-ABLATION ' <<<"$out" || true)"
+python3 -c "import re, sys; h = float(re.search(r'[+]([0-9.]+) h', sys.argv[1]).group(1)); sys.exit(0 if 0 < h <= 1.5 else 1)" "$est" ||
+  pnote "ablation hours not in (0, 1.5]: [$est]"
+out0="$(cd "$REPO" && E23_ABLATION=0 E23_BUDGET_H=1000 bash "$CAMP/e23.sh" --dry-run 2>&1)" || pnote "dry exit $?"
+grep -q 'pipedpeer-mw' <<<"$out0" && pnote "E23_ABLATION=0 still plans ablation arms"
+(
+  # shellcheck source=/dev/null
+  source "$CAMP/systems.sh"
+  export BENCH_PROCS=4 SWEEP_ITERS_PER_MS=10
+  c4="$(sys_cmd pipedpeer-mw4x A821 2 RID)" cq="$(sys_cmd pipedpeer-mw025x A821 2 RID)"
+  [[ "$c4" == *"-e PIPEDPEER_POOL_MIN_WORK=2 "* && "$cq" == *"-e PIPEDPEER_POOL_MIN_WORK=0.125 "* ]] || echo "floor env: [$c4] [$cq]"
+  [[ "$c4$cq" == *"--distribute force"* ]] && echo "an ablation arm is forced"
+  true
+) >"$d/sysout" 2>&1
+[[ ! -s "$d/sysout" ]] || pnote "$(cat "$d/sysout")"
+export LAB_RESULTS="$d"
+printf '{"run_id":"M4","wall_s":1.5,"result_ok":true,"exit_code":0,"git_commit":"abc1234","receipt":{"remote_items":0,"local_items":48}}\n' >>"$d/runs.jsonl"
+(
+  # shellcheck source=/dev/null
+  source "$CAMP/e23.sh"
+  e23_row uneven lan zone 0 A821 pipedpeer-mw4x 1 M4
+) >"$d/out" 2>&1 || pnote "e23_row exit $?"
+[[ "$(csv_col "$d/analysis-input/e23.csv" M4 gate_choice)" == local ]] || pnote "mw4x gate_choice [$(csv_col "$d/analysis-input/e23.csv" M4 gate_choice)]"
+verdict "floor ablation: arms only where the floor binds, env set, gate fields, hours printed"
 
 echo "TOTAL: pass=$pass failed=$failed"
 exit "$failed"

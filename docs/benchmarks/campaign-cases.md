@@ -124,7 +124,20 @@ Recent runs:
 | A crashed pass resumed | traps 2026-11-09 (ALREADY-STARTED) | recorded run ids are skipped; an unrecorded run's dir on the PC is moved aside before the run starts again |
 | Over the time budget | `e23.sh --estimate` | cuts, logged in this order: even x fibre, even x lan, then repeats 5 -> 3 for points whose arms differ by more than 30% in the rehearsal; the uneven set is never dropped |
 | A Ray arm that stalls | `E23_RAY_GUARD` exit 3 | that system is skipped for the rest of the point; `RAY-STALL` in BLOCKERS.md |
+| Dispatch-floor ablation (ABL-1) | `E23_ABLATION` (on), `E23_ABL_PROFILES` (lan cable) | arms pipedpeer-mw025x / pipedpeer-mw4x (`PIPEDPEER_POOL_MIN_WORK` at 0.25x / 4x of 0.5 s) on the uneven set at GT5_2, GT50_2, GT500_2, A821, GT50_10; `--estimate` prints their hours (`E23-ABLATION`); dropped last (cut 4) when the run is still over budget; `analyse_gate.py` skips them, `analyse_ablation.py` judges each floor against the point's plain and force |
 | emulated | foreseen | 1 for any shaped profile, a non-zero delay or the container lab (layout local); 0 only for unshaped lan on real machines |
+
+## 7b. E24: scale (`scripts/campaign/e24.sh`)
+
+| Case | Source | Handling |
+|---|---|---|
+| Plan of the block | `E24_NS` (4 8 16 32), `E24_CABLE_NS` (16) | `--dry-run` prints every (N, profile, workload, system) once; plain runs once for the whole block (its run id carries n1, not N) |
+| Grown in place | run-paper.sh adds peers between calls | the call at N uses the submitter and the first N peers of the set, which must be the first N+1 PCs of `hosts.tsv` (else a BLOCKERS line and no run); recorded run ids are never run again |
+| NOOP | the gate declines tiny work by design | Pipedpeer's arm is pipedpeer-force only |
+| COLD | e19.sh purge | Pipedpeer: peers' daemons stopped and the closure of the latest run at this N purged; Ray and Dask: `cluster.sh down`; then t0 on the submitter, `cluster.sh up N+1 --systems <one>`, the run; join_s = end - t0; the full cluster comes back after the point |
+| A run without a record, or a Pipedpeer run without a receipt | foreseen | no row; the reason is logged |
+| WEAK result | no reference (size grows with N) | majority checksum of the WEAK runs at that N; ties make every row 0 and are logged |
+| Over the time budget | `e24.sh --estimate` (`E24_BUDGET_H` 4) | cuts, logged in this order: cable at N=16, then the smallest N's repeats 3 -> 2 |
 
 ## 8. Membership and failure
 

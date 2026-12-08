@@ -30,3 +30,4 @@ E16	lat	pipedpeer,ray,dask	8	3	1	1800	strong
 E20	SB,fileio	pipedpeer,pipedpeer-bare	1	5	1	1200	strong
 # E23 (gate accuracy) is driven by e23.sh over sets.tsv x profiles.tsv, not by run.sh;
 # its arms are plain, pipedpeer, pipedpeer-force, ray, dask (+ ray-pool on uneven x fibre x GT*).
+# E24 (scale) is driven by e24.sh at N = E24_N_PEERS on the set scale (NOOP, STRONG, WEAK, COLD).

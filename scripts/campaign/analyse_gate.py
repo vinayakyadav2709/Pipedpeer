@@ -42,6 +42,9 @@ GATE_ARMS = ("plain", "pipedpeer", "pipedpeer-force")
 ARMS = {"plain": "plain", "pipedpeer": "auto", "pipedpeer-force": "force",
         "ray": "ray", "dask": "dask", "ray-pool": "raypool"}
 SLOWER_ARMS = ("pipedpeer", "ray", "dask", "ray-pool")
+# The dispatch-floor ablation (ABL-1): PIPEDPEER_POOL_MIN_WORK at a multiple of
+# its default. analyse_ablation.py reads these rows; this analysis skips them.
+ABLATION = {"pipedpeer-mw025x": 0.25, "pipedpeer-mw4x": 4.0}
 MIN_OK = 3
 KEY = ("layout", "set", "profile", "workload")
 REPO = Path(__file__).resolve().parents[2]
@@ -72,7 +75,7 @@ def load_e23(path):
                 r["result_ok"] = False
             else:
                 raise InputError(f"{path}:{ln}: result_ok={r['result_ok']!r} is not 1/0")
-            if r["system"] not in ARMS:
+            if r["system"] not in ARMS and r["system"] not in ABLATION:
                 raise InputError(f"{path}:{ln}: unknown system {r['system']!r}")
             if r["result_ok"]:
                 try:
@@ -100,6 +103,8 @@ def analyse_points(rows):
     """-> (points, excluded); each a list of dicts keyed by KEY plus results."""
     groups = defaultdict(lambda: defaultdict(list))
     for r in rows:
+        if r["system"] in ABLATION:
+            continue
         groups[tuple(r[k] for k in KEY)][r["system"]].append(r)
     points, excluded = [], []
     for key in sorted(groups):

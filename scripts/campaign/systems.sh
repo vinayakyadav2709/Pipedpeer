@@ -24,7 +24,8 @@ _sys_script() {
 		T1) printf '%s' 't1_mlp.py' ;;
 		idle) printf '%s' 'pool_idle.py' ;;
 		trivial) printf '%s' 'trivial.py' ;;
-		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL | GT* | GP* | A821) printf '%s' 'sweep_map.py' ;;
+		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL | GT* | GP* | A821 | STRONG | WEAK | COLD) printf '%s' 'sweep_map.py' ;;
+		NOOP) printf '%s' 'noop_map.py' ;; # E24: the task-throughput point
 		W2S) printf '%s' "cpu.py --items $((${W2_ITEMS:?W2_ITEMS not in sizes.env} / 5))" ;;
 		W3S) printf '%s' 'w3_rf.py' ;;
 		SVD_S | SVD_L) printf '%s' 'svd.py' ;;
@@ -45,7 +46,8 @@ _sys_port() {
 		T1) printf '%s' 't1' ;;
 		trivial) printf '%s' 'trivial' ;;
 		idle) printf '%s' 'idle' ;;
-		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | EL | GT* | GP* | A821) printf '%s' 'sweep' ;;
+		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | EL | GT* | GP* | A821 | STRONG | WEAK | COLD) printf '%s' 'sweep' ;;
+		NOOP) printf '%s' 'noop' ;;
 		W2S) printf '%s' 'w2' ;;
 		W3S) printf '%s' 'w3' ;;
 		noop) printf '%s' 'noop' ;;
@@ -72,6 +74,7 @@ _sys_sweep_params() {
 		EL) printf '%s %s 0' "${ELASTIC_ITEMS:?ELASTIC_ITEMS not in sizes.env}" "${ELASTIC_TASK_MS:?ELASTIC_TASK_MS not in sizes.env}" ;;
 		A821) printf '48 48 0' ;; # E23: the 8:2:1 case's 48 items of ~48 ms
 		GT* | GP*) _sys_gt_params "$w" ;;
+		STRONG | WEAK | COLD) _sys_scale_params "$w" ;;
 		*) echo "sys: not a sweep workload $w" >&2; return 1 ;;
 	esac
 }
@@ -106,6 +109,21 @@ _sys_gt_params() {
 	printf '%s %s %s' "$items" "$g" "$payload"
 }
 
+# _sys_scale_params STRONG|WEAK|COLD: E24's scale points on sweep_map.py, as
+# `<items> <task_ms> 0`. STRONG: a fixed E24_STRONG_CORE_S (1200) core-seconds
+# at a 500 ms grain, the same at every N. WEAK: E24_WEAK_CORE_S (60) seconds
+# per core of the machine set (E24_CORES, which e24.sh exports), so the ideal
+# wall time stays the same as N grows. COLD: E24_COLD_ITEMS (160) items of
+# 1000 ms, enough for every core of the largest set to take one.
+_sys_scale_params() {
+	case "$1" in
+		STRONG) printf '%s 500 0' "$((${E24_STRONG_CORE_S:-1200} * 1000 / 500))" ;;
+		WEAK) printf '%s 500 0' "$((${E24_WEAK_CORE_S:-60} * 1000 / 500 * ${E24_CORES:?E24_CORES not set: run WEAK through e24.sh}))" ;;
+		COLD) printf '%s 1000 0' "${E24_COLD_ITEMS:-160}" ;;
+		*) echo "sys: not a scale workload $1" >&2; return 1 ;;
+	esac
+}
+
 # _sys_sizeenv <w> <n>: `K=V K=V` workload size assignments (values from
 # sizes.env, which run.sh exports). Emptied when the workload's size is an
 # argument, not an env var. Weak mode (BENCH_WEAK=1, set by run.sh) replaces
@@ -113,13 +131,14 @@ _sys_gt_params() {
 _sys_sizeenv() {
 	local w="$1" n="$2" items ms payload params
 	case "$w" in
-		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL | GT* | GP* | A821)
+		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL | GT* | GP* | A821 | STRONG | WEAK | COLD)
 			params="$(_sys_sweep_params "$w")" || return 1
 			read -r items ms payload <<<"$params"
 			printf 'BENCH_ITEMS=%s BENCH_TASK_MS=%s BENCH_ITERS_PER_MS=%s BENCH_PROCS=%s BENCH_PAYLOAD_BYTES=%s' \
 				"$items" "$ms" "${SWEEP_ITERS_PER_MS:?SWEEP_ITERS_PER_MS not in sizes.env}" "${BENCH_PROCS:-0}" "$payload"
 			;;
 		noop) printf 'BENCH_ITEMS=%s BENCH_PROCS=%s' "${NOOP_ITEMS:?NOOP_ITEMS not in sizes.env}" "${BENCH_PROCS:-0}" ;;
+		NOOP) printf 'BENCH_ITEMS=%s BENCH_PROCS=%s' "${E24_NOOP_ITEMS:-10000}" "${BENCH_PROCS:-0}" ;;
 		lat) printf 'BENCH_CALLS=%s' "${LAT_CALLS:?LAT_CALLS not in sizes.env}" ;;
 		fileio) printf 'BENCH_FILES=%s BENCH_FILE_KB=%s' "${FILEIO_FILES:?FILEIO_FILES not in sizes.env}" "${FILEIO_FILE_KB:?FILEIO_FILE_KB not in sizes.env}" ;;
 		W1 | idle)
@@ -138,6 +157,13 @@ _sys_sizeenv() {
 		W2 | W2S | trivial) ;;
 		*) echo "sys: unknown workload $w" >&2; return 1 ;;
 	esac
+}
+
+# _sys_floor <factor>: the Pool gate's dispatch floor (PIPEDPEER_POOL_MIN_WORK,
+# default 0.5 s in the shim's core.py; E23_POOL_MIN_WORK_BASE if it changes)
+# times factor.
+_sys_floor() {
+	awk -v b="${E23_POOL_MIN_WORK_BASE:-0.5}" -v f="$1" 'BEGIN { printf "%g", b * f }'
 }
 
 # _pp_size_args [K=V...]: "-e K=V" for every assignment on stdin-ish input.
@@ -170,8 +196,13 @@ sys_cmd() {
 		plain)
 			printf '%s\n' "~/pipedpeer-lab/venv/bin/python $script"
 			;;
-		pipedpeer | pipedpeer-headcount | pipedpeer-noshim | pipedpeer-bare | pipedpeer-force)
+		pipedpeer | pipedpeer-headcount | pipedpeer-noshim | pipedpeer-bare | pipedpeer-force | pipedpeer-mw025x | pipedpeer-mw4x)
 			local shim="" grab flags=""
+			# ABL-1: the gate with its dispatch floor at 0.25x / 4x the default
+			case "$sys" in
+				pipedpeer-mw025x) shim="-e PIPEDPEER_POOL_MIN_WORK=$(_sys_floor 0.25)" ;;
+				pipedpeer-mw4x) shim="-e PIPEDPEER_POOL_MIN_WORK=$(_sys_floor 4)" ;;
+			esac
 			[[ "$sys" == pipedpeer-bare ]] && flags=" --isolate=false"
 			# E23's forced arm: the shim's gates are skipped, every map spreads
 			[[ "$sys" == pipedpeer-force ]] && flags=" --distribute force"
@@ -241,8 +272,8 @@ sys_result_regex() {
 		SVD_S | SVD_L) printf '%s\n' '^SVD-OK n=[0-9]+ sigma=[0-9.]+$' ;;
 		T1) printf '%s\n' '^(final loss|weight checksum): [0-9.]+$' ;;
 		trivial) printf '%s\n' '^TRIVIAL-OK$' ;;
-		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL | GT* | GP* | A821) printf '%s\n' '^SWEEP-OK items=[0-9]+ seconds=[0-9.]+ checksum=[0-9.]+$' ;;
-		noop) printf '%s\n' '^NOOP-OK items=[0-9]+ seconds=[0-9.]+ tasks_per_s=[0-9.]+$' ;;
+		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL | GT* | GP* | A821 | STRONG | WEAK | COLD) printf '%s\n' '^SWEEP-OK items=[0-9]+ seconds=[0-9.]+ checksum=[0-9.]+$' ;;
+		noop | NOOP) printf '%s\n' '^NOOP-OK items=[0-9]+ seconds=[0-9.]+ tasks_per_s=[0-9.]+$' ;;
 		lat) printf '%s\n' '^LAT-OK n=[0-9]+ p50_ms=[0-9.]+ p90_ms=[0-9.]+ p99_ms=[0-9.]+$' ;;
 		fileio) printf '%s\n' '^FILEIO-OK files=[0-9]+ bytes=[0-9]+ seconds=[0-9.]+$' ;;
 		*) echo "sys: unknown workload $w" >&2; return 1 ;;

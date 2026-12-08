@@ -39,12 +39,17 @@
 # and an exit of 3 skips that system for the rest of the point (RAY-STALL in
 # BLOCKERS.md).
 #
+# Floor ablation (ABL-1, E23_ABLATION=0 turns it off): on the uneven set x
+# E23_ABL_PROFILES (lan cable) x GT5_2, GT50_2, GT500_2, A821, GT50_10 two
+# more arms run the gate with PIPEDPEER_POOL_MIN_WORK at 0.25x and 4x its
+# default (pipedpeer-mw025x, pipedpeer-mw4x); --estimate prints their hours.
+#
 # Budget: --estimate prints the run count and hours (local time of a point,
 # from its id or sizes.env, plus E23_RUN_OVERHEAD_S per run). Over
 # E23_BUDGET_H (10) it cuts, in this order and logging each: the even set x
 # fibre, the even set x lan, then repeats 5 -> 3 for points whose arms differ
 # by more than 30% in the rehearsal (--rehearsal, analyse_gate.py's
-# e23-points.csv). The uneven set is never dropped. The run uses the same plan.
+# e23-points.csv), then the floor ablation. The uneven set is never dropped. The run uses the same plan.
 # shellcheck disable=SC2153  # CLUSTER_SH, METRICS_SH, UPLOAD_SH come from run.sh
 set -euo pipefail
 E23_D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -131,12 +136,21 @@ def local_s(w):
     sys.exit("E23-ERROR unknown workload %s" % w)
 
 
+ABL = env.get("E23_ABLATION", "1") != "0"
+ABL_PROFILES = env.get("E23_ABL_PROFILES", "lan cable").split()
+ABL_POINTS = ("GT5_2", "GT50_2", "GT500_2", "A821", "GT50_10")
+ABL_ARMS = ["pipedpeer-mw025x", "pipedpeer-mw4x"]
+
+
 def arms(w, s, p):
     if w.startswith("SVD"):
         return ["plain", "pipedpeer", "pipedpeer-force"]
     a = ["plain", "pipedpeer", "pipedpeer-force", "ray", "dask"]
     if s == "uneven" and p == "fibre" and re.match(r"^GT\d+_\d+$", w):
         a.append("ray-pool")
+    # ABL-1: the dispatch floor at 0.25x and 4x, where it can bind
+    if ABL and s == "uneven" and p in ABL_PROFILES and w in ABL_POINTS:
+        a += ABL_ARMS
     return a
 
 
@@ -163,6 +177,17 @@ def cost(pl):
 
 runs, hours = cost(plan)
 note("E23-ESTIMATE runs=%d hours=%.1f (budget %.1f h, %.0f s overhead per run)" % (runs, hours, budget, overhead))
+
+
+def abl_cost(pl):
+    secs = sum(sum(1 for a in x["arms"] if a in ABL_ARMS) * (x["reps"] + warm) * (local_s(x["w"]) + overhead)
+               for x in pl)
+    return secs / 3600
+
+
+if ABL:
+    note("E23-ABLATION floor 0.25x and 4x on uneven x %s x %s: +%.1f h of the estimate"
+         % ("/".join(ABL_PROFILES), ",".join(ABL_POINTS), abl_cost(plan)))
 cut = False
 for i, (sname, pname) in enumerate((("even", "fibre"), ("even", "lan")), start=1):
     if hours <= budget:
@@ -195,6 +220,12 @@ if hours > budget:
         cut = cut or bool(hit)
         note("E23-CUT 3 repeats 5 -> 3 for %s (arms differ by > 30%% in the rehearsal): runs=%d hours=%.1f"
              % (",".join(hit) or "no point", runs, hours))
+if hours > budget and ABL and abl_cost(plan) > 0:
+    for x in plan:
+        x["arms"] = [a for a in x["arms"] if a not in ABL_ARMS]
+    runs, hours = cost(plan)
+    cut = True
+    note("E23-CUT 4 the floor ablation dropped: runs=%d hours=%.1f" % (runs, hours))
 if cut:
     note("E23-ESTIMATE runs=%d hours=%.1f after cuts" % (runs, hours))
 if hours > budget:
@@ -245,7 +276,7 @@ msg = []
 if rec.get("result_ok") is None:
     msg.append("result_ok null (no reference?) counted as 0")
 gate = {"gate_choice": "", "remote_items": "", "local_items": "", "plan_pred_s": "", "plan_alone_s": ""}
-if system in ("pipedpeer", "pipedpeer-force"):
+if system.startswith("pipedpeer"):
     rc = rec.get("receipt")
     if not isinstance(rc, dict) or rc.get("remote_items") is None:
         msg.append("no receipt: gate fields left empty")

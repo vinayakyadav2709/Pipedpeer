@@ -27,6 +27,10 @@ are fixed for the whole campaign and come from `results/lab/sizes.env`
 | GP1M_10, GP20M_10 (E23) | `sweep_map.py` | gate payload points: 1 MB / 20 MB per item, about 10 s local; items capped so the driver builds at most `GP_MAX_BYTES` (1.2 GB) of payload, grain raised to keep 10 s | `SWEEP-OK items=%d seconds=%.4f checksum=%.6f` |
 | A821 (E23) | `sweep_map.py` | the 8:2:1 case's analogue: 48 items of 48 ms | `SWEEP-OK items=%d seconds=%.4f checksum=%.6f` |
 | W2S, W3S (E23) | as W2, W3 | W2 and W3 at a fifth of their calibrated size | as W2, W3 |
+| NOOP (E24) | `noop_map.py` | task throughput at scale: `E24_NOOP_ITEMS` (10,000) trivial tasks; Pipedpeer runs it forced | `NOOP-OK items=%d seconds=%.4f tasks_per_s=%.4f` |
+| STRONG (E24) | `sweep_map.py` | strong scaling: `E24_STRONG_CORE_S` (1200) core-seconds in 500 ms items, the same at every N | `SWEEP-OK items=%d seconds=%.4f checksum=%.6f` |
+| WEAK (E24) | `sweep_map.py` | weak scaling: `E24_WEAK_CORE_S` (60) s of 500 ms items per core of the set (`E24_CORES`); no reference, result_ok is the majority checksum per N | `SWEEP-OK items=%d seconds=%.4f checksum=%.6f` |
+| COLD (E24) | `sweep_map.py` | cold join: `E24_COLD_ITEMS` (160) items of 1000 ms right after the peers' workers stopped and their closure was purged | `SWEEP-OK items=%d seconds=%.4f checksum=%.6f` |
 | SVD_S, SVD_L (E23) | `svd.py` | one numpy SVD of an n × n matrix (`BENCH_SVD_N`: `SVD_N_S`, default 2000; `SVD_N_L`, default 4000) | `SVD-OK n=%d sigma=%.6f` |
 
 ## Sizes

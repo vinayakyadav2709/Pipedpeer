@@ -123,12 +123,13 @@ _run_size_json() {
 			;;
 		T1) printf '{"BENCH_EPOCHS":%s}' "${T1_EPOCHS:?T1_EPOCHS not in sizes.env}" ;;
 		trivial) printf '{}' ;;
-		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL | GT* | GP* | A821)
+		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL | GT* | GP* | A821 | STRONG | WEAK | COLD)
 			params="$(_sys_sweep_params "$w")" || return 1
 			read -r items ms payload <<<"$params"
 			printf '{"items":%s,"task_ms":%s,"payload_bytes":%s}' "$items" "$ms" "$payload"
 			;;
 		noop) printf '{"items":%s}' "${NOOP_ITEMS:?NOOP_ITEMS not in sizes.env}" ;;
+		NOOP) printf '{"items":%s}' "${E24_NOOP_ITEMS:-10000}" ;;
 		lat) printf '{"calls":%s}' "${LAT_CALLS:?LAT_CALLS not in sizes.env}" ;;
 		fileio) printf '{"files":%s,"file_kb":%s}' "${FILEIO_FILES:?FILEIO_FILES not in sizes.env}" "${FILEIO_FILE_KB:?FILEIO_FILE_KB not in sizes.env}" ;;
 		*) echo "run: unknown workload $w" >&2; return 1 ;;
@@ -152,7 +153,7 @@ _run_record() {
 	fi
 	# trivial, noop, lat, fileio and EL have no reference file: their verdict is
 	# the result line count (or none at all for EL).
-	case "$w" in trivial | noop | lat | fileio | EL) ;; *)
+	case "$w" in trivial | noop | NOOP | lat | fileio | EL) ;; *)
 		reffile="$LAB/reference/${w}-${sizekey}.txt"
 		refout="$reffile"   # a successful REF run writes this file (below)
 		[[ -s "$reffile" ]] || reffile=""
@@ -227,7 +228,7 @@ def tail(line):
 
 if w == "trivial":
     result_ok = any(l.strip() == "TRIVIAL-OK" for l in result_lines)
-elif w in ("noop", "lat", "fileio"):
+elif w in ("noop", "NOOP", "lat", "fileio"):
     result_ok = len(result_lines) == 1
 elif w == "EL":
     result_ok = None  # no reference: the join and the wall time are the finding
@@ -235,7 +236,7 @@ elif reffile:
     ref = "reference"
     with open(reffile, encoding="utf-8") as fh:
         ref_lines = [l.rstrip("\n") for l in fh if l.strip()]
-    if (w in ("W1", "idle", "SB", "A821") or w.startswith(("TS", "DS", "GT", "GP"))) and ref_lines and result_lines:
+    if (w in ("W1", "idle", "SB", "A821", "STRONG", "WEAK", "COLD") or w.startswith(("TS", "DS", "GT", "GP"))) and ref_lines and result_lines:
         def _ck(s):
             for tok in s.split():
                 if tok.startswith("checksum="):
@@ -268,7 +269,7 @@ elif reffile:
 # never taken from a failed run.
 refout = env.get("PYRUN_REFOUT", "")
 if env["PYRUN_EXP"] == "REF" and refout and not reffile and exit_code == 0 \
-        and result_lines and w not in ("trivial", "noop", "lat", "fileio", "EL"):
+        and result_lines and w not in ("trivial", "noop", "NOOP", "lat", "fileio", "EL"):
     os.makedirs(os.path.dirname(refout), exist_ok=True)
     with open(refout, "w", encoding="utf-8") as fh:
         fh.write("\n".join(result_lines) + "\n")
