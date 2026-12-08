@@ -15,6 +15,10 @@ All names, sizes and places are in `config.sh`.
 - Submitter `pp-pc00` (t2d-standard-4, 16 GB; Ray head), kept for the whole run.
 - Uneven set: peers of 8, 4, 2 and 1 vCPUs (`pp-pc01`..`pp-pc04`).
   Even set: three 4-vCPU peers (`pp-pc05`..`pp-pc07`). Sets run one at a time.
+- Scale set (E24): `pp-pc00` plus N peers of 2 vCPUs / 8 GB (`pp-pc10`..`pp-pc41`),
+  N in `GCP_SCALE_NS` (4, 8, 16, 32), one zone, profile lan (cable added at N=16).
+  N grows in place: each step creates only the extra peers, in one batched
+  gcloud call per zone and type; all peers are deleted at the end.
 - Layout `zone`: everything in one us-central1 zone, profile lan (unshaped).
   Layout `regions`: peers spread over us-central1, us-east1 and us-west1 (real
   inter-region delay), profiles fibre (100 Mbit/s egress) and cable (20 Mbit/s),
@@ -23,7 +27,8 @@ All names, sizes and places are in `config.sh`.
   Shaped links are emulated in every layout and labelled so.
 - Ubuntu 24.04, 30 GB pd-balanced, on demand, no external addresses (Cloud
   NAT per region for downloads), ssh only through IAP. Every measured VM has
-  `--max-run-duration=16h --instance-termination-action=DELETE`; the driver 48h.
+  `--max-run-duration=24h --instance-termination-action=DELETE` (pc00 lives for
+  the whole run, about 16 h); the driver 48h.
 
 ## Subcommands
 
@@ -32,13 +37,26 @@ All names, sizes and places are in `config.sh`.
 | `run-paper.sh quota` | read-only; `OK`/`LOW` per quota metric with the need and the fallback; exit 2 if any LOW | 1 min |
 | `run-paper.sh up` | APIs, VPC/subnets/firewall/NAT, driver service account, driver VM, checkout at `GCP_PIN_COMMIT`, driver tools, `serve.sh`; ends with `UP-OK` | 15-25 min |
 | `run-paper.sh smoke` | starts the smoke on the driver: pc00 + 2 peers in two regions, cable, GT50_10 x all arms x 1 repeat, E5 once, then deletes the 3 VMs | ~1 h |
-| `run-paper.sh run` | starts the full run on the driver: per layout and set, create VMs, wait for `LAB-PC` lines, install, venv, calibrate, network baseline per profile, E5 once per layout, E23, raw evidence, delete the set; resumable | <= 10 h |
+| `run-paper.sh run` | starts the full run on the driver: per layout and set, create VMs, wait for `LAB-PC` lines, install, venv, calibrate, network baseline per profile, E5 once per layout, E23, raw evidence, delete the set; then E24 at each scale N; resumable | <= 10 h E23 + <= 4 h E24 |
 | `run-paper.sh status` | one screen: phase, runs done/total, ETA, last error, Ray state and stalls, BLOCKERS, cost estimate | seconds |
 | `run-paper.sh fetch` | `collect.sh` and one tarball on the driver, copied to Cloud Shell; prints the `cloudshell download` line | 5-10 min |
 | `run-paper.sh down` | deletes every VM of ours, the driver, routers/NATs, firewall rules, subnets, VPC and the driver service account | 5-10 min |
 | `run-paper.sh nothing-left` | lists every resource; exit 0 and `NOTHING-LEFT` only when none of ours remain | 1 min |
 
 Wall times are estimates until the local rehearsal measures them.
+
+## Quota and cost
+
+Peak need (sets run one at a time; the scale block sets the peak):
+T2D CPUs us-central1 68 (request 80), us-east1 4, us-west1 4; CPUs (all
+regions) 72 (request 96); CPUs us-central1 2 (driver); SSD us-central1 1,020 GB
+(request 1,100); VM instances us-central1 35 (request 40). `quota` names a
+fallback for each LOW line, e.g. `GCP_SCALE_NS='4 8 16'` (scale up to 16 peers).
+
+Estimated cost: about 300 vCPU-hours of t2d (about 160 for E23, about 140 for
+E24) at USD 0.042 per vCPU-hour, plus the driver, disks, Cloud NAT and a little
+inter-region traffic: about USD 15-35, i.e. 1,500-3,000 INR. The run stops
+itself above an estimated 18,000 INR (`GCP_COST_STOP_INR`).
 
 ## Guard rails
 

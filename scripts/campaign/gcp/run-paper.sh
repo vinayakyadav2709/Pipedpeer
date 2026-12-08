@@ -8,7 +8,8 @@
 #   smoke         pc00 + 2 peers in two regions, cable, GT50_10 x all arms x 1, E5 once
 #   run           every layout x set: create VMs, LAB-PC wait, install, venv,
 #                 calibrate, network baseline per profile, E5 once per layout, E23,
-#                 delete the set's VMs; resumable (a finished step is never redone)
+#                 delete the set's VMs; then E24 scale: pc00 + N peers (N in
+#                 GCP_SCALE_NS, grown in place); resumable (a finished step is never redone)
 #   status        one screen: phase, runs done/total, ETA, last error, Ray, cost
 #   fetch         collect.sh + one tarball on the driver, copied to Cloud Shell
 #   down          every VM, the driver, NATs, routers, firewall rules, subnets, VPC,
@@ -199,6 +200,44 @@ e23_run() {
 	drv "cd $(q "$DCAMP") && ${extra}E23_RAY_GUARD=$(q "$DGCP/raywatch.sh") LAB_RESULTS=$(q "$DLAB") ./e23.sh"
 }
 
+# set_block <mode> <layout> <set> <e23|e24> <first 0|1> <delete|keep>: one
+# machine set from creation to raw evidence; every step resumable.
+set_block() {
+	local mode="$1" layout="$2" set_="$3" exp="$4" first="$5" del="$6" k n pkey
+	k="$mode.$layout.$set_"
+	n="$(vm_names_for "$set_" | wc -l)"
+	pkey="$layout"
+	[[ $set_ == scale-16 ]] && pkey=scale16
+	step "$k.create" create be_create "$set_" "$layout"
+	step "$k.ready" ready be_ready "$set_" "$layout"
+	step "$k.hosts" hosts be_hosts "$set_" "$layout"
+	RAW_TAG="$k" RAW_SINCE="$(cat "$RP_STATE/since-$k" 2>/dev/null || date +%s | tee "$RP_STATE/since-$k")"
+	step "$k.facts" facts drv "cd $(q "$DCAMP") && LAB_RESULTS=$(q "$DLAB") RP_CAMPAIGN_DIR=$(q "$DCAMP") $(q "$DGCP/rawcapture.sh") facts $(q "$k")"
+	step "$k.inventory" inventory drv "cd $(q "$DCAMP") && ./inventory.sh && ./clocks.sh"
+	step "$k.install" install drv "cd $(q "$DCAMP") && PP_BINARY=$(q "$DREPO/bin/pipedpeer") ./install.sh dev"
+	step "once.pins" pins drv "cd $(q "$DCAMP") && ./pins.sh"
+	step "$k.venv" venv drv "cd $(q "$DCAMP") && ./venv.sh"
+	step "once.calibrate" calibrate drv "cd $(q "$DCAMP") && ./calibrate.sh"
+	step "$k.network" network network_baseline "$pkey" "$set_"
+	step "$k.sampler" sampler drv "cd $(q "$DCAMP") && LAB_RESULTS=$(q "$DLAB") RP_CAMPAIGN_DIR=$(q "$DCAMP") $(q "$DGCP/rawcapture.sh") sampler-start $(q "$k")"
+	if ((first)); then step "$k.e5" e5 drv "cd $(q "$DCAMP") && ./e5.sh --n $n"; fi
+	if [[ $exp == e24 ]]; then
+		step "$k.e24" e24 e24_run "$((n - 1))"
+	else
+		step "$k.e23" e23 e23_run "$mode"
+	fi
+	step "$k.raw" raw drv "cd $(q "$DCAMP") && LAB_RESULTS=$(q "$DLAB") RP_CAMPAIGN_DIR=$(q "$DCAMP") $(q "$DGCP/rawcapture.sh") pull $(q "$k") $RAW_SINCE"
+	if [[ $del == delete ]]; then step "$k.delete" delete be_delete_peers "$set_"; fi
+	RAW_TAG=""
+}
+
+# e24_run <n_peers>: E24 (scale) on the current set; e24.sh reads sets.tsv,
+# profiles.tsv and E24_N_PEERS, and wraps Ray runs with E23_RAY_GUARD.
+e24_run() {
+	if ! drv "test -x $(q "$DCAMP/e24.sh")"; then echo "e24.sh is missing in the checkout"; return 1; fi
+	drv "cd $(q "$DCAMP") && E24_N_PEERS=$1 E23_RAY_GUARD=$(q "$DGCP/raywatch.sh") LAB_RESULTS=$(q "$DLAB") ./e24.sh"
+}
+
 inner() {
 	local mode="$1" layouts sets first layout set_ n
 	export RP_PID=$$
@@ -213,28 +252,15 @@ inner() {
 	for layout in $layouts; do
 		first=1
 		for set_ in $sets; do
-			local k="$mode.$layout.$set_"
-			n="$(vm_names_for "$set_" | wc -l)"
-			step "$k.create" create be_create "$set_" "$layout"
-			step "$k.ready" ready be_ready "$set_" "$layout"
-			step "$k.hosts" hosts be_hosts "$set_" "$layout"
-			RAW_TAG="$k" RAW_SINCE="$(cat "$RP_STATE/since-$k" 2>/dev/null || date +%s | tee "$RP_STATE/since-$k")"
-			step "$k.facts" facts drv "cd $(q "$DCAMP") && LAB_RESULTS=$(q "$DLAB") RP_CAMPAIGN_DIR=$(q "$DCAMP") $(q "$DGCP/rawcapture.sh") facts $(q "$k")"
-			step "$k.inventory" inventory drv "cd $(q "$DCAMP") && ./inventory.sh && ./clocks.sh"
-			step "$k.install" install drv "cd $(q "$DCAMP") && PP_BINARY=$(q "$DREPO/bin/pipedpeer") ./install.sh dev"
-			step "once.pins" pins drv "cd $(q "$DCAMP") && ./pins.sh"
-			step "$k.venv" venv drv "cd $(q "$DCAMP") && ./venv.sh"
-			step "once.calibrate" calibrate drv "cd $(q "$DCAMP") && ./calibrate.sh"
-			step "$k.network" network network_baseline "$layout" "$set_"
-			step "$k.sampler" sampler drv "cd $(q "$DCAMP") && LAB_RESULTS=$(q "$DLAB") RP_CAMPAIGN_DIR=$(q "$DCAMP") $(q "$DGCP/rawcapture.sh") sampler-start $(q "$k")"
-			if ((first)); then step "$k.e5" e5 drv "cd $(q "$DCAMP") && ./e5.sh --n $n"; fi
-			step "$k.e23" e23 e23_run "$mode"
-			step "$k.raw" raw drv "cd $(q "$DCAMP") && LAB_RESULTS=$(q "$DLAB") RP_CAMPAIGN_DIR=$(q "$DCAMP") $(q "$DGCP/rawcapture.sh") pull $(q "$k") $RAW_SINCE"
-			step "$k.delete" delete be_delete_peers "$set_"
-			RAW_TAG=""
+			set_block "$mode" "$layout" "$set_" e23 "$first" delete
 			first=0
 		done
 	done
+	# E24 scale: pc00 + N peers, N grown in place (only the extra peers are
+	# created); the peers are deleted with everything at the end.
+	if [[ $mode == run ]]; then
+		for n in $GCP_SCALE_NS; do set_block run scale "scale-$n" e24 0 keep; done
+	fi
 	step "$mode.end.delete" delete be_delete_all
 	echo "FINISHED $mode" >"$RP_STATE/phase"
 	date -Is >"$RP_STATE/finished"

@@ -26,8 +26,12 @@ event() { printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$1" "$2" "$3" >>"$EVENTS"; }
 
 existing() { gcp_instances | awk -F'\t' '{ print $1 }'; }
 
+# create: the missing VMs of the set, one gcloud call per (zone, type) group,
+# so a 32-peer set is one call. Existing names are reused.
 create() {
-	local set="$1" layout="$2" name zone type have region
+	local set="$1" layout="$2" name zone type have region g
+	local -A group=()
+	local -a order=() names=()
 	have="$(existing)"
 	for name in $(vm_names_for "$set"); do
 		if grep -qxF "$name" <<<"$have"; then
@@ -35,10 +39,16 @@ create() {
 			continue
 		fi
 		zone="$(zone_for "$name" "$layout")" || { gcp_log "create: no zone for $name in $layout"; return 1; }
+		g="$zone $(vm_field "$name" 3)"
+		[[ -n ${group[$g]+x} ]] || order+=("$g")
+		group[$g]+="$name "
+	done
+	for g in "${order[@]}"; do
+		read -r zone type <<<"$g"
+		read -r -a names <<<"${group[$g]}"
 		region="${zone%-*}"
-		type="$(vm_field "$name" 3)"
 		: "${GCP_DRIVER_IP:?GCP_DRIVER_IP unset (run-paper.sh sets it)}" "${GCP_LABPC_SHA256:?GCP_LABPC_SHA256 unset}"
-		gc compute instances create "$name" --zone="$zone" --machine-type="$type" \
+		gc compute instances create "${names[@]}" --zone="$zone" --machine-type="$type" \
 			--subnet="$GCP_NET-$region" --no-address \
 			--image-family="$GCP_IMAGE_FAMILY" --image-project="$GCP_IMAGE_PROJECT" \
 			--boot-disk-size="${GCP_DISK_GB}GB" --boot-disk-type="$GCP_DISK_TYPE" \
@@ -46,8 +56,8 @@ create() {
 			--no-service-account --no-scopes --labels=pp-lab=measured \
 			--metadata=lab-driver-ip="$GCP_DRIVER_IP",lab-sha256="$GCP_LABPC_SHA256",lab-user="$GCP_LAB_USER" \
 			--metadata-from-file=startup-script="$GCP_DIR/startup.sh" ||
-			{ gcp_log "create: $name failed"; return 1; }
-		event create "$name" "$(vcpus_of "$type")"
+			{ gcp_log "create: ${names[*]} failed"; return 1; }
+		for name in "${names[@]}"; do event create "$name" "$(vcpus_of "$type")"; done
 	done
 }
 

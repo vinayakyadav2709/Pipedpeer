@@ -4,7 +4,8 @@
 # "set<TAB>pcs<TAB>layout", one row: the set that exists now) and
 # $LAB/profiles.tsv (header "profile<TAB>delay_ms", the layout's link profiles),
 # then $LAB/ssh_config via lib.sh. Layout labels follow the sets.tsv contract:
-# zone-delay is written as zone, smoke as regions; set uneven-small and smoke as uneven.
+# zone-delay and scale are written as zone, smoke as regions; set uneven-small and
+# smoke as uneven, scale-<N> as scale. scale-16 adds the cable profile (E24).
 set -euo pipefail
 # shellcheck source=scripts/campaign/gcp/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
@@ -28,12 +29,14 @@ for name in $(vm_names_for "$set_"); do
 done
 mkdir -p "$LAB"
 mv "$tsv" "$LAB/hosts.tsv"
-case "$set_" in uneven-small | smoke) label=uneven ;; *) label="$set_" ;; esac
-case "$layout" in zone-delay) llabel=zone ;; smoke) llabel=regions ;; *) llabel="$layout" ;; esac
+case "$set_" in uneven-small | smoke) label=uneven ;; scale-*) label=scale ;; *) label="$set_" ;; esac
+case "$layout" in zone-delay | scale) llabel=zone ;; smoke) llabel=regions ;; *) llabel="$layout" ;; esac
+pkey="$layout"
+[[ $set_ == scale-16 ]] && pkey=scale16
 printf 'set\tpcs\tlayout\n%s\t%s\t%s\n' "$label" "$pcs" "$llabel" >"$LAB/sets.tsv"
 {
 	printf 'profile\tdelay_ms\n'
-	for pd in ${GCP_PROFILES[$layout]}; do printf '%s\t%s\n' "${pd%%:*}" "${pd##*:}"; done
+	for pd in ${GCP_PROFILES[$pkey]}; do printf '%s\t%s\n' "${pd%%:*}" "${pd##*:}"; done
 } >"$LAB/profiles.tsv"
 lab_ssh_config_write
 echo "HOSTS $label $pcs $llabel"

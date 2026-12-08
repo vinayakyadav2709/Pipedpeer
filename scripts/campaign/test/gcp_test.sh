@@ -38,9 +38,11 @@ case "$1 $2 $3" in
 "config get project") echo demo ;;
 "compute instances list") cat "$FAKE/instances" ;;
 "compute instances create")
-	n=$(($(wc -l <"$FAKE/instances") + 10))
-	printf '%s\t%s\t10.80.1.%s\tRUNNING\n' "$4" "$zone" "$n" >>"$FAKE/instances"
-	printf '%s\t%s\n' "$4" "$zone" >>"$FAKE/disks" ;;
+	shift 3
+	for a in "$@"; do case "$a" in --*) ;; *)
+		n=$(($(wc -l <"$FAKE/instances") + 10))
+		printf '%s\t%s\t10.80.1.%s\tRUNNING\n' "$a" "$zone" "$n" >>"$FAKE/instances"
+		printf '%s\t%s\n' "$a" "$zone" >>"$FAKE/disks" ;; esac; done ;;
 "compute instances delete")
 	shift 3
 	for a in "$@"; do case "$a" in --*) ;; *)
@@ -80,9 +82,9 @@ ncalls() { grep -c -- "$1" "$FAKE/calls" || true; }
 
 quota_all_ok() {
 	for r in us-central1 us-east1 us-west1; do
-		printf 'T2D_CPUS\t24.0\t0.0\nCPUS\t24.0\t0.0\nSSD_TOTAL_GB\t500.0\t0.0\nDISKS_TOTAL_GB\t4096.0\t0.0\nIN_USE_ADDRESSES\t8.0\t0.0\n' >"$FAKE/quota-$r"
+		printf 'T2D_CPUS\t80.0\t0.0\nCPUS\t24.0\t0.0\nSSD_TOTAL_GB\t1100.0\t0.0\nDISKS_TOTAL_GB\t4096.0\t0.0\nINSTANCES\t48.0\t0.0\nIN_USE_ADDRESSES\t8.0\t0.0\n' >"$FAKE/quota-$r"
 	done
-	printf 'CPUS_ALL_REGIONS\t32.0\t0.0\nNETWORKS\t5.0\t1.0\n' >"$FAKE/quota-global"
+	printf 'CPUS_ALL_REGIONS\t96.0\t0.0\nNETWORKS\t5.0\t1.0\n' >"$FAKE/quota-global"
 }
 
 # --- quota ------------------------------------------------------------------
@@ -102,12 +104,13 @@ else bad "T2D_CPUS us-east1 = 0" "rc=$rc out=$out"; fi
 # --- vms --------------------------------------------------------------------
 newcase
 bash "$GCP/vms.sh" create uneven zone >/dev/null 2>&1
-first="$(ncalls 'compute instances create')"
+first="$(grep -c . "$FAKE/instances")"
+c0="$(ncalls 'compute instances create')"
 bash "$GCP/vms.sh" create uneven zone >/dev/null 2>&1
-second=$(($(ncalls 'compute instances create') - first))
+second=$(($(ncalls 'compute instances create') - c0))
 if [[ $first == 5 && $second == 0 ]]; then ok "vms.sh create twice: second call creates nothing"
 else bad "vms.sh create twice" "first=$first second=$second"; fi
-if grep -q -- '--max-run-duration=16h' "$FAKE/calls" && grep -q -- '--instance-termination-action=DELETE' "$FAKE/calls"; then
+if grep -q -- '--max-run-duration=24h' "$FAKE/calls" && grep -q -- '--instance-termination-action=DELETE' "$FAKE/calls"; then
 	ok "vms.sh create sets the run-duration backstop"
 else bad "vms.sh create backstop" "$(grep create "$FAKE/calls" | head -1)"; fi
 
@@ -118,6 +121,28 @@ del="$(grep 'compute instances delete' "$FAKE/calls")"
 if [[ $del == *pp-pc00* && $del == *pp-pc03* && $del != *other-vm* && $del != *pp-driver* ]] && grep -q other-vm "$FAKE/instances"; then
 	ok "vms.sh delete: exactly config names; foreign VM and driver untouched"
 else bad "vms.sh delete" "$del"; fi
+
+newcase
+bash "$GCP/vms.sh" create scale-32 scale >/dev/null 2>&1
+made="$(grep -c . "$FAKE/instances")" c0="$(ncalls 'compute instances create')"
+bash "$GCP/vms.sh" create scale-32 scale >/dev/null 2>&1
+again=$(($(ncalls 'compute instances create') - c0))
+if [[ $made == 33 && $c0 == 2 && $again == 0 ]] && grep -q 'instances create pp-pc10 pp-pc11' "$FAKE/calls"; then
+	ok "scale create (pc00 + 32) twice: batched calls, second call creates nothing"
+else bad "scale create twice" "made=$made calls=$c0 again=$again"; fi
+printf 'stranger-1\tus-central1-a\t10.0.0.9\tRUNNING\npp-pc99\tus-central1-a\t10.0.0.8\tRUNNING\n' >>"$FAKE/instances"
+bash "$GCP/vms.sh" delete --measured >/dev/null 2>&1
+if [[ "$(awk -F'\t' '{ print $1 }' "$FAKE/instances" | sort | paste -sd,)" == "pp-pc99,stranger-1" ]]; then
+	ok "scale delete: removes the 33 config names only; foreign and unknown pp-pc99 untouched"
+else bad "scale delete" "left=$(cut -f1 "$FAKE/instances" | paste -sd,)"; fi
+
+newcase; quota_all_ok
+sed -i 's/^T2D_CPUS.*/T2D_CPUS\t68.0\t24.0/' "$FAKE/quota-us-central1"
+out="$(bash "$GCP/run-paper.sh" quota 2>&1)"; rc=$?
+line="$(grep '^LOW us-central1 T2D_CPUS' <<<"$out")"
+if [[ $rc == 2 && $line == *have=44* && $line == *need=68* && $line == *"GCP_SCALE_NS='4 8 16'"* && $line == *"N max 16"* ]]; then
+	ok "quota T2D_CPUS us-central1 under 68: LOW names the scale fallback (N max 16)"
+else bad "quota scale LOW" "rc=$rc line=$line"; fi
 
 # --- nothing-left -----------------------------------------------------------
 newcase
@@ -177,7 +202,7 @@ lab_ssh() { echo "lib ssh $*" >>"$T/steps.log"; }
 lab_rsync() { echo "lib rsync $*" >>"$T/steps.log"; }
 lab_fanout() { echo "lib fanout $1 $3" >>"$T/steps.log"; }
 EOF
-	for s in install pins venv calibrate network e5 e23 cluster inventory clocks serve collect; do
+	for s in install pins venv calibrate network e5 e23 e24 cluster inventory clocks serve collect; do
 		cat >"$S/$s.sh" <<EOF
 #!/usr/bin/env bash
 echo "$s \$*" >>"\$T/steps.log"
@@ -195,9 +220,9 @@ newcase; stubcamp
 cat >"$T/hook-e23" <<'EOF'
 if [[ ! -f "$T/killed" ]] && grep -q '^even' "$LAB_RESULTS/sets.tsv"; then touch "$T/killed"; kill -9 "$RP_PID"; sleep 1; fi
 EOF
-GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out1" 2>&1; rc1=$?
+GCP_SCALE_NS="" GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out1" 2>&1; rc1=$?
 c1="$(ncalls "instances create pp-pc01")"
-GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out2" 2>&1; rc2=$?
+GCP_SCALE_NS="" GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out2" 2>&1; rc2=$?
 if [[ -f $T/killed && $rc1 != 0 && $rc2 == 0 && $(nsteps '^e23') == 3 && $(ncalls "instances create pp-pc01") == "$c1" && $(nsteps '^install') == 2 && $(nsteps '^calibrate') == 1 ]]; then
 	ok "run killed mid-way and restarted: resumes; finished steps not repeated"
 else bad "run resume" "rc1=$rc1 rc2=$rc2 e23=$(nsteps '^e23') install=$(nsteps '^install') cal=$(nsteps '^calibrate') out2=$(tail -3 "$T/out2")"; fi
@@ -212,11 +237,18 @@ else bad "raw evidence" "$(grep 'lib rsync' "$T/steps.log" | head -2)"; fi
 
 newcase; stubcamp
 printf 'echo "FAILED pc01: apt lock held"; echo "FAILED pc02: apt lock held"; echo "FAILED pc03: apt lock held"; exit 1\n' >"$T/hook-install"
-GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
+GCP_SCALE_NS="" GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
 if [[ $rc == 3 ]] && grep -q 'STOP' "$LAB_RESULTS/BLOCKERS.md" && grep -q 'apt lock held' "$LAB_RESULTS/BLOCKERS.md" &&
 	[[ $(nsteps '^e23') == 0 && -z "$(awk -F'\t' '$1 ~ /^pp-pc/' "$FAKE/instances")" ]] && ! grep -q 'delete.*pp-driver' "$FAKE/calls"; then
 	ok "same install error on 3 VMs in a row: stops, BLOCKERS.md, measured VMs deleted"
 else bad "3 errors stop" "rc=$rc e23=$(nsteps '^e23') blockers=$(cat "$LAB_RESULTS/BLOCKERS.md" 2>/dev/null) inst=$(cat "$FAKE/instances")"; fi
+
+newcase; stubcamp
+GCP_SCALE_NS="4 8" GCP_LAYOUTS=zone GCP_SETS=even bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
+grow="$(grep 'instances create' "$FAKE/calls" | grep -c 'pp-pc14 pp-pc15 pp-pc16 pp-pc17')"
+if [[ $rc == 0 && $(nsteps '^e24') == 2 && $grow == 1 && $(ncalls 'create pp-pc10') == 1 && "$(tail -1 "$LAB_RESULTS/sets.tsv")" == $'scale\tpc00,pc10,pc11,pc12,pc13,pc14,pc15,pc16,pc17\tzone' ]]; then
+	ok "run E24 after E23: N=4 then N=8 grown in place (only pc14-17 created), sets.tsv set scale"
+else bad "E24 scale block" "rc=$rc e24=$(nsteps '^e24') grow=$grow out=$(tail -3 "$T/out")"; fi
 
 # --- Ray watchdog -------------------------------------------------------------
 newcase; stubcamp
@@ -240,7 +272,7 @@ echo "ubulab $*" >>"$T/steps.log"
 EOF
 chmod +x "$T/ubulab"
 export RP_LOCAL_LAB="$T/ubulab" RP_LOCAL_EXEC="bash -c" RP_LOCAL_CAMP="$S" RP_LOCAL_LAB_RESULTS="$LAB_RESULTS" RP_LOCAL_GCP="$GCP"
-RUN_PAPER_BACKEND=local GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
+RUN_PAPER_BACKEND=local GCP_SCALE_NS="" GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
 RUN_PAPER_BACKEND=local bash "$GCP/run-paper.sh" quota >>"$T/out" 2>&1
 RUN_PAPER_BACKEND=local bash "$GCP/run-paper.sh" nothing-left >>"$T/out" 2>&1
 if [[ $rc == 0 && ! -s "$FAKE/calls" && $(nsteps '^ubulab up') -ge 1 && $(nsteps '^e23') -ge 1 ]]; then ok "RUN_PAPER_BACKEND=local: no gcloud call at all"

@@ -28,6 +28,10 @@ vm_is_ours() { vm_rows | awk -F'|' -v n="$1" '$1 == n { f = 1 } END { exit !f }'
 # without the 8-vCPU peer (quota fallback). all = every measured VM.
 vm_names_for() {
 	local set="$1" want="$1"
+	if [[ $set =~ ^scale-([0-9]+)$ ]]; then
+		vm_rows | awk -F'|' -v n="${BASH_REMATCH[1]}" '$4 == "all" { print $1 } $4 == "scale" && k++ < n { print $1 }'
+		return
+	fi
 	[[ $set == uneven-small ]] && want=uneven
 	vm_rows | awk -F'|' -v s="$want" -v set="$set" '
 		$4 == "all" || s == "all" { print $1; next }

@@ -31,7 +31,7 @@ GCP_IMAGE_FAMILY=ubuntu-2404-lts-amd64
 GCP_IMAGE_PROJECT=ubuntu-os-cloud
 GCP_DISK_GB=30
 GCP_DISK_TYPE=pd-balanced
-GCP_MAX_RUN=16h           # cost backstop on every measured VM (then deleted)
+GCP_MAX_RUN=24h           # cost backstop on every measured VM (then deleted); pc00 lives ~16 h
 GCP_DRIVER=pp-driver
 GCP_DRIVER_TYPE=e2-standard-2
 GCP_DRIVER_MAX_RUN=48h
@@ -52,6 +52,11 @@ GCP_VMS=(
 	"pp-pc06|pc06|t2d-standard-4|even|central|east"
 	"pp-pc07|pc07|t2d-standard-4|even|central|west"
 )
+# Scale peers (E24): 32 x t2d-standard-2 (8 GB) in the central zone, ids
+# pc10..pc41. Set scale-<N> = pc00 + the first N of them; N grows in place.
+for ((_i = 10; _i < 42; _i++)); do GCP_VMS+=("pp-pc$_i|pc$_i|t2d-standard-2|scale|central|central"); done
+unset _i
+GCP_SCALE_NS="${GCP_SCALE_NS-4 8 16 32}" # empty = no scale block; quota fallback '4 8 16'
 
 # What run runs: layouts in order, sets in order. Fallbacks (quota.sh names
 # them): GCP_LAYOUTS="zone zone-delay" when us-east1/us-west1 have no T2D quota;
@@ -60,20 +65,22 @@ GCP_LAYOUTS="${GCP_LAYOUTS:-zone regions}"
 GCP_SETS="${GCP_SETS:-uneven even}"
 # Link profiles per layout: "profile:delay_ms". The regions supply real delay;
 # zone-delay stands in for it with netem (labelled emulated either way).
-declare -A GCP_PROFILES=([zone]="lan:0" [regions]="fibre:0 cable:0" [zone-delay]="lan:0 fibre:20 cable:30" [smoke]="cable:0")
+declare -A GCP_PROFILES=([zone]="lan:0" [regions]="fibre:0 cable:0" [zone-delay]="lan:0 fibre:20 cable:30" [smoke]="cable:0" [scale]="lan:0" [scale16]="lan:0 cable:0")
 # Egress rate per profile (shape.sh), Mbit/s; lan is unshaped.
 declare -A GCP_RATE_MBIT=([lan]=none [fibre]=100 [cable]=20)
 
 # Quota need at peak (sets run one at a time): region metric need fallback.
+# The scale block (pc00 + 32 x 2 vCPU) sets the central and global peaks.
 GCP_QUOTA_NEED=(
-	"us-central1 T2D_CPUS 20 GCP_SETS=uneven-small (submitter + 4/2/1)"
+	"us-central1 T2D_CPUS 68 GCP_SCALE_NS='4 8 16' (scale N max 16: needs 36; under 20 also GCP_SETS=uneven-small)"
 	"us-east1 T2D_CPUS 4 GCP_LAYOUTS='zone zone-delay' (one zone, netem delay)"
 	"us-west1 T2D_CPUS 4 GCP_LAYOUTS='zone zone-delay' (one zone, netem delay)"
 	"us-central1 CPUS 2 none: the driver (e2) needs 2"
-	"us-central1 SSD_TOTAL_GB 300 none: request it"
+	"us-central1 SSD_TOTAL_GB 1020 GCP_SCALE_NS='4 8 16' (N max 16: needs 540)"
+	"us-central1 INSTANCES 35 GCP_SCALE_NS='4 8 16' (N max 16: needs 19)"
 	"us-east1 SSD_TOTAL_GB 60 GCP_LAYOUTS='zone zone-delay'"
 	"us-west1 SSD_TOTAL_GB 60 GCP_LAYOUTS='zone zone-delay'"
-	"global CPUS_ALL_REGIONS 24 GCP_SETS=uneven-small (submitter + 4/2/1)"
+	"global CPUS_ALL_REGIONS 72 GCP_SCALE_NS='4 8 16' (N max 16: needs 38; under 24 also GCP_SETS=uneven-small)"
 )
 
 # Cost guard (estimate from VM lifetimes; the bill is the truth).
