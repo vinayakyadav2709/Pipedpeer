@@ -1,26 +1,23 @@
 % Abstract: problem -> insight -> technique -> evidence; at most 250 words, no
-% citations. Pass 2: add the measured scale range (E24, 2-33 machines) in one
-% clause and trim elsewhere to stay within 250 words.
-\abstract[Abstract]{A small group's idle machines could shorten its Python
-runs, but cluster frameworks such as Ray and Dask assume a
-configured cluster, identical software on every machine and a program
-rewritten against their interface, and once asked to distribute they always
-do. On a group's own machines that is often the wrong choice: when per-item
-work is short against worker start-up, environment transfer and data
-transfer over home-grade links, a distributed run is slower than plain local
-execution. We argue that running unmodified Python across such machines pays
-only when the runtime can decline. PipedPeer substitutes the parallel
-primitives a script already uses (pool maps, joblib, pandas, NumPy) before
-its first line runs. Each call
-measures a short head locally and stays local when the remaining work falls
-below a dispatch floor; otherwise it divides the rest over peers by measured
-speed while the submitting machine keeps working on the same items, and a
-peer receives only the environment files it lacks. We measure the decision
-over \TBD{N} workload points, two machine sets and three link profiles, on
-an emulated lab and on cloud machines in three regions with shaped links,
-against measured local and forced-distributed runs of the same point. The
-gate chose correctly in \TBD{x\%} of points (95\% CI \TBD{}), with median
-regret \TBD{}; idiomatic Ray and Dask ports were slower than local in
-\TBD{} and \TBD{} of the same points and needed \TBD{} changed lines and
-\TBD{} setup commands per machine. We also state four design rules, each with the measured cost of the
-alternative it replaced.}
+% citations. Pass 2 (data): fill the TBDs and add the measured scale range
+% (E24) in one clause, trimming elsewhere to stay within 250 words.
+\abstract[Abstract]{A group's idle machines could shorten its Python runs,
+but frameworks such as Ray and Dask assume a configured cluster, identical software on every machine and a program rewritten against
+their interface, and once asked to distribute they always do. On a group's
+own machines that is often the wrong choice: when per-item work is short
+against worker start-up and the transfer of environment and data over
+home-grade links, a distributed run is slower than local execution. Running
+unmodified Python across such machines pays only when the runtime can
+decline. PipedPeer substitutes the parallel primitives a script
+already uses (pool maps, joblib, pandas, NumPy) before its first line runs.
+Each call measures a short head locally and stays local when the remaining
+work falls below a dispatch floor; otherwise it divides the rest over peers
+by measured speed while the submitting machine keeps working on the same
+items. A peer receives only the environment files it lacks. We measure the
+decision over \TBD{N} workload points, two machine sets and three link
+profiles, on an emulated lab and on cloud machines with shaped links, against measured local and forced-distributed runs. The gate
+chose correctly in \TBD{x\%} of points (95\% CI \TBD{}), with median regret
+\TBD{}; idiomatic Ray and Dask ports were slower than local in \TBD{} and
+\TBD{} of the same points and needed 6 to 72 changed lines and four setup
+commands per machine, where PipedPeer needs none and one. We also state four
+design rules with their evidence.}

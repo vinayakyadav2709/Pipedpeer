@@ -20,8 +20,19 @@ operation, the choice (local, distributed or forced), the estimated remaining
 work, the floor in force, the item count and the payload size. Parts planned
 by the daemon also carry the plan's predicted makespan and the predicted time
 of the best single device, so that each decision can be compared with what
-happened.
-% source: src/internal/nixgen/shim/pipedpeer_shim/stats.py (receipt); gate fields per docs/paper/ccpe step contract (B1).
+happened. Where the link to a peer has been measured, the decision and the
+parts also record its round-trip time and bandwidth with their deviations.
+% source: src/internal/nixgen/shim/pipedpeer_shim/stats.py (receipt); gate fields per docs/paper/ccpe step contract (B1); link fields (rtt_ms, bw_bps and deviations, FEAT-B).
+
+Because a declined call still pays for \texttt{pipedpeer run} itself, the
+run path is kept short. After a daemon restarts, the upload first asks the
+peers its node store already names whether they hold the environment, and
+falls back to a full poll with LAN discovery, which listens for a fixed
+second, only if none answers. The daemon samples the job's peak memory by
+walking the job's own process tree rather than every process on the machine.
+What remains is a fixed pipeline of client, workspace upload, job start and
+sandbox; Section~\ref{sec:res-diag} gives its measured cost.
+% source: docs/benchmarks/run-overhead.md (causes 1 and 2, "What remains").
 
 The source code, the benchmark harness and every measurement record used in
 this paper are public~\cite{pipedpeerrepo}; Section~\ref{sec:method} names the

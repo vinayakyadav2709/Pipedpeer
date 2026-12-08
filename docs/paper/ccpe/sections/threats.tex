@@ -15,7 +15,11 @@ and library calls; GPU work and long-lived services are not covered.
 emulate machine sizes but not per-core speed or memory bandwidth, and
 background load can inflate wall times; arms run in shuffled order to spread
 such drift. The cloud runs share a provider's network with other tenants.
-\TBD{state run-to-run variation observed per platform.}
+The measurements of start-up and run overhead in
+Section~\ref{sec:res-diag} come from a laptop that carried other work; they
+are repeated on an otherwise idle cloud submitter. \TBD{state run-to-run
+variation observed per platform; drop the previous sentence once the
+laptop numbers are replaced.}
 
 \paragraph{Construct validity} Correctness of the gate is judged against two
 static choices, plain local and forced distribution over the whole set; a
@@ -32,7 +36,12 @@ and listed rather than imputed.
 
 \paragraph{Limitations of the system} Only Python on Linux is supported. The
 gate's constants (the floor, the factor 1.3, the throughput constants of
-Eq.~\eqref{eq:cost}) are hand-set. One-time worker costs are not in the
-division model (Section~\ref{sec:split}). The submitter of a parallel script
+Eq.~\eqref{eq:cost}, the half-lives and maximum ages of the estimates, the
+deviation factor $k$ of the link estimate and the load discount) are
+hand-set; only the floor is ablated. One-time worker costs are not in the
+division model (Section~\ref{sec:split}). A join probe measures a machine at
+one moment, so a machine whose load changes between probes is planned from a
+stale prior until its first part returns, a case the live load report covers
+only for CPU load. The submitter of a parallel script
 is a single point of failure. Authorisation is one shared secret, so the
 system suits mutually trusting machines only.

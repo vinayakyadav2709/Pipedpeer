@@ -2,20 +2,23 @@
 \section{Design rules}
 \label{sec:lessons}
 
-Four choices in Section~\ref{sec:design} replaced an alternative that we
-built and measured. Each is stated as a rule another runtime can reuse,
-with the measured cost of the alternative.
+Each rule below comes either from an alternative that we built and measured
+or from an error in our own measurements, and is stated so that another
+runtime, or the evaluation of one, can reuse it.
 
 \paragraph{Rule 1: an interception layer must cost nothing for libraries the
-program does not import} Patching NumPy, pandas, PyTorch and \texttt{joblib}
-when the interpreter starts raised start-up $20.0\times$; patching each
-library on its first import costs $1.24\times$ (Section~\ref{sec:res-diag};
-the two figures come from different machines). Import cost in the Python
+program does not import} Patching NumPy and pandas when the interpreter
+starts made start-up $7.73\times$ slower than plain Python; patching each
+library on its first import costs $1.51\times$, so the eager design is
+$5.13\times$ slower than the lazy one on the same machine
+(Table~\ref{tab:interception}). Heavier libraries the runtime also patches,
+such as PyTorch, were not installed for that measurement and would widen the
+gap. Import cost in the Python
 ecosystem is heavy-tailed~\cite{pittala2026importtax}, so eager patching
 charges every run for the slowest library the runtime supports, including
 runs that never distribute. The same cost recurs in every fresh remote
 worker, which is why the gate counts worker start-up.
-% source: docs/benchmarks/raw/O2_shim_startup.txt; docs/benchmarks/raw/B3_shim_overhead.txt.
+% source: generated/interception.tex; docs/benchmarks/interception-startup.md.
 
 \paragraph{Rule 2: keep environment shipping off the critical path} When the
 upload of a closure returns only after a synchronous push to every peer, one
@@ -29,11 +32,23 @@ hold the closure, this keeps the missing-environment term of
 Eq.~\eqref{eq:breakeven} out of every call.
 % source: docs/benchmarks/scaling.md "cold"; commit a56e4de (background-push numbers); commit 1f10629.
 
-\paragraph{Rule 3: divide by measured speed and keep the local path}
-\TBD{From docs/benchmarks/split-diagnosis.md: on an emulated 8:2:1 lab,
-division by headcount was $1.6\times$ slower than local and division by
-measured speed was still slower; the diagnosed cause, the gate's choice on the
-same point, and the rule a reader can apply.}
+\paragraph{Rule 3: measure every baseline in the configuration the job
+actually ran} A runtime that decides from measurements invites comparisons
+in which one side is inferred. On the uneven-machine case of
+Section~\ref{sec:res-diag}, an earlier benchmark reported distribution
+$1.3\times$ slower than local. The harness had set the variable that pins
+the submitter's pool to one process in the client's environment, which the
+job never receives; the distributed runs therefore used a pool sized to the
+machine, while the local time they were divided by was inferred for one
+process and never measured. Measured with the variable passed to the job,
+the same case ran in 1.47\,s forced against 2.69\,s local, and every
+division method landed within 0.1\,s of the others. The rule: run every
+baseline as a measured arm of the same harness, pass configuration to the
+job the way a user would, and check from the job's own record (the receipt's
+decisions and where each item ran) that each arm ran what its label says. Our
+harness runs plain Python as a measured arm at every point and reads the
+receipt of every run (Section~\ref{sec:truth}).
+% source: docs/benchmarks/split-diagnosis.md ("The case", "Cause"); scripts/bench-split.sh (fixed to run -e).
 
 \paragraph{Rule 4: check where the work ran before trusting a result} A
 fault-injection harness that does not read where items ran can pass without

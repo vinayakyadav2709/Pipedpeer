@@ -21,8 +21,9 @@ member can run code on any other. (A2) Peers may be slow, busy, unreachable or
 fail at any time; the submitter of a script does not fail during its run and
 is the single point of failure. (A3) A substituted call's result must equal
 the result of the original call. (A4) The script is unmodified and is not
-told how many machines exist. (A5) Each machine's quotas and the links' speeds
-are fixed during a run but unknown before it.
+told how many machines exist. (A5) Machines' speeds and loads and the links'
+bandwidth and latency are unknown before a run and may change during it; the
+runtime estimates them as it runs (Section~\ref{sec:gate}).
 
 \paragraph{The decision} A substituted call over $n$ items, each costing $c$
 seconds on the submitter, either runs locally in about
@@ -58,6 +59,8 @@ $r_i$ & effective rate of device $i$, Eq.~\eqref{eq:rate} \\
 $\phi$; $\rho$ & operations per byte; link crossings per byte (numerical gate) \\
 $F_0$; $F_1$ & local; per-machine remote throughput (numerical gate) \\
 $\bar{B}$; $K$ & bandwidth to the group; machines holding the environment \\
+$k$; $\sigma$ & deviations subtracted in a pessimistic link estimate; mean absolute deviation \\
+$u$ & busy fraction of a peer's CPU in its latest load report \\
 $d(x)$ & tolerance at time $x$: $0.05\,x + 0.1$\,s \\
 \bottomrule
 \end{tabularx}
@@ -70,7 +73,7 @@ pool\_map.py}, its \texttt{Pool.map} call is substituted: the submitter runs
 a head of the 48 items, measures the cost of one item, and compares the
 remaining work with the floor; whether the call then leaves the machine
 depends on that work and on the peers, as Section~\ref{sec:design} describes.
-The Ray and Dask versions of the same workload change \TBD{17} and \TBD{6}
+The Ray and Dask versions of the same workload change 17 and 6
 lines of code (Section~\ref{sec:res-adoption}).
 % source: docs/benchmarks/workloads/pool_map.py; generated/adoption.tex (W1 changed lines).
 

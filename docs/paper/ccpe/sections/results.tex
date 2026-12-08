@@ -17,7 +17,7 @@ each with its platform, spread and exclusions.
 Gate accuracy (RQ1) & \TBD{} & \TBD{} \\
 Gate regret, median / p90 / max (RQ1) & \TBD{} & \TBD{} \\
 Ray / Dask slower than local (RQ2) & \TBD{} & \TBD{} \\
-Changed lines, setup commands (RQ3) & \multicolumn{2}{l}{\TBD{from Table~\ref{tab:adoption}}} \\
+Changed lines, setup commands per machine (RQ3) & \multicolumn{2}{l}{PipedPeer 0 lines, 1 command; Ray 16--70 lines, 4; Dask 6--72 lines, 4 (Table~\ref{tab:adoption})} \\
 Cost of declining (RQ4) & \TBD{} & \TBD{} \\
 Scale, 2--33 machines (RQ5) & --- & \TBD{} \\
 \bottomrule
@@ -46,7 +46,15 @@ the best static choice; the points where Ray or Dask beat PipedPeer and why.}
 \label{sec:res-adoption}
 
 Table~\ref{tab:adoption} compares what each system asks of the user for the
-same workloads. \TBD{prose; time to first result on a fresh machine from E5.}
+same workloads. PipedPeer runs each script unchanged; the idiomatic Ray ports
+change 17, 28 and 16 lines of W1, W2 and W3 and the Dask ports 6, 23 and 11,
+and the synthetic sweep needs about 70 changed lines
+in either framework. Setting up a fresh machine takes one command for
+PipedPeer and four for Ray or Dask, and both frameworks expect the same
+installed environment on every machine and open TCP between all of them,
+where PipedPeer ships the environment a peer lacks and uses four ports opened
+by its setup. \TBD{time to first result on a fresh machine, from E5.}
+% source: generated/adoption.tex (docs/benchmarks/adoption-effort.md).
 
 \begin{table*}[t]
 \centering
@@ -62,41 +70,74 @@ Ray and Dask as their documentation intends.}
 \subsection{RQ4: The uneven-machine case and the cost of each mechanism}
 \label{sec:res-diag}
 
-\paragraph{The uneven-machine case} \TBD{Rewrite from
-docs/benchmarks/split-diagnosis.md: on an emulated lab of 8, 2 and 1 CPUs, a
-forced 48-item map divided by headcount took 3.6\,s and by measured speed
-2.9\,s, against a local run that was inferred, not measured, at about
-2.3\,s. State the measured local time, the cause, the gate's choice on the
-same point without forcing, and what changed.}
-% source (old figures): commit 8c9284c (docs/benchmarks/raw/C_commit_measurements.md); scripts/bench-split.sh.
+\paragraph{The uneven-machine case (emulated)} On an emulated lab of four
+containers with 1, 8, 2 and 1 CPUs, the 1-CPU container submitting, a
+48-item map of a pure-Python loop (about 55\,ms per item on one core) through
+\texttt{Pool(1)} took a median of 2.69\,s as plain Python (95\% CI
+2.65--3.27\,s, ten runs). Forced to distribute it took 1.47\,s
+(1.38--1.53), and under the gate 1.44\,s (1.40--1.52): in all ten automatic
+runs the gate measured 2.1--3.1\,s of remaining work, above the 0.5\,s floor,
+and distributed, which the tolerance rule of Section~\ref{sec:truth} counts
+as correct. Division by headcount instead of fitted rates took 1.56\,s
+(1.40--1.69) against 2.79\,s plain in its own set of runs. The three divisions
+differ by about 0.1\,s, within their intervals; on this case the choice to
+distribute matters, the division method does not.
+% source: docs/benchmarks/split-diagnosis.md (Results, sets main2 and headcount; gate check).
 
-\paragraph{Cost of interception} On the Core~i5 laptop of Set~A, a job that
-imports nothing heavy started in 0.117\,s with interception against 0.094\,s
-without, a ratio of $1.24\times$ (Fig.~\ref{fig:shimcost}). Only the best of
-five runs per side was recorded for this measurement; the cost of declining
-below is reported with its spread from the sweep.
-A continuous-integration check fails any change that raises this ratio above
-$3\times$.
-% source: docs/benchmarks/raw/O2_shim_startup.txt; docs/benchmarks/raw/B3_shim_overhead.txt.
+\paragraph{Cost of a run} With nothing intercepted, \texttt{pipedpeer run}
+cost a median of 0.14\,s more than plain Python on the same lab (paired by
+round, 20 pairs, 95\% CI 0.04--0.35\,s); the remainder is a fixed pipeline
+of about 0.1\,s and about 0.1\,s of daemon CPU on the 1-CPU submitter, the
+worst case for that CPU. The first forced run after every daemon restarted
+took 1.70\,s (1.51--1.73, ten runs) against 1.49\,s warm, so a fresh start no
+longer costs the second of discovery it cost before the change of
+Section~\ref{sec:impl}. \TBD{measured on the emulated lab of a laptop that
+carried other work; replace with the rerun on the quiet cloud submitter and
+the idle laptop.}
+% source: docs/benchmarks/run-overhead.md (Results, "What remains").
 
-\begin{figure*}[t]
+\paragraph{Cost of interception} Table~\ref{tab:interception} and
+Fig.~\ref{fig:shimcost} give the interpreter-side cost on one laptop (AMD
+Ryzen~7 5800H, Python 3.15.2), 40 runs per condition after five warm-up
+runs. Interception raised the start-up of a job that imports no heavy library
+from 0.108 to 0.162\,s ($1.51\times$). A map that the gate declined cost
+0.045\,s more than the same run without interception; this condition tells
+the interception layer that a three-machine group exists, so the head and the
+floor decision run, but it leaves out \texttt{pipedpeer run} and the
+environment build. Patching NumPy and pandas when the interpreter starts,
+instead of on their first import, would make start-up $7.73\times$ slower
+than plain Python and $5.13\times$ slower than patching on first import. A
+continuous-integration check fails any change that raises the start-up ratio
+above $3\times$. \TBD{laptop measurement while the machine carried other
+work; replace with the rerun on the quiet cloud submitter.}
+% source: generated/interception.tex; docs/benchmarks/interception-startup.md; scripts/bench-shim-d2.sh (3x check).
+
+\begin{table}[t]
 \centering
-\includegraphics[width=0.8\textwidth]{fig_5.2_shim_overhead.png}
-\caption{Cost of interception. Left: a declined 16-item map, median and range
-of five runs (the enabled side's cold first run is excluded from the range).
-Right: interpreter start-up with libraries patched at start-up and on first
-import, best of five.}
+\caption{Cost of interception on one laptop (AMD Ryzen~7 5800H, Python
+3.15.2). Wall time of the whole interpreter run, median of 40 runs.}
+\label{tab:interception}
+\footnotesize
+\input{generated/interception.tex}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\input{figures/interception-fig.tex}
+\caption{Every timed run of Table~\ref{tab:interception}, one laptop, 40
+runs per row, with each row's median and its 95\% bootstrap interval.
+Logarithmic time axis. \TBD{regenerate from the cloud-submitter rerun.}}
 \label{fig:shimcost}
-\end{figure*}
+\end{figure}
 
 \paragraph{Cost of declining} \TBD{From the sweep: automatic minus plain
 at points where the gate stayed local, median and interval per platform.} In
-an earlier lab measurement, a 16-item map whose tail is 0.01\,s of work,
-below the 0.5\,s floor, was declined. Its median over five runs was 0.796\,s
-with interception against 0.678\,s without, every receipt showing no item
-dispatched: declining cost about 0.12\,s per job. A forced run of the same
-workload did dispatch, so the decline was the gate's choice and not an
-unavailable cluster.
+a whole-job measurement on the emulated container lab, a 16-item map whose tail is
+0.01\,s of work, below the 0.5\,s floor, was declined. Its median over five
+runs was 0.796\,s with interception against 0.678\,s without, every receipt
+showing no item dispatched: declining cost about 0.12\,s per job. A forced
+run of the same workload did dispatch, so the decline was the gate's choice
+and not an unavailable cluster.
 % source: docs/benchmarks/RESULTS.md R3; docs/benchmarks/raw/N7_*.
 
 \paragraph{Environment cache and closure diff} The same trivial job was
@@ -111,9 +152,20 @@ environment a peer held sent 7 of 43 store paths, 28.6\,MB instead of
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\columnwidth]{fig_5.1_closure_cache.png}
-\caption{Five submissions of the same environment to three container workers
-on one host.}
+\begin{tikzpicture}
+\begin{axis}[width=0.7\textwidth, height=4.6cm, ybar, bar width=14pt,
+  ymin=0, ymax=27, ylabel={Wall time (s)}, xlabel={Submission},
+  xtick={1,2,3,4,5}, enlarge x limits=0.15, axis x line*=bottom,
+  axis y line*=left, nodes near coords, nodes near coords style={font=\footnotesize},
+  every node near coord/.append style={/pgf/number format/fixed, /pgf/number format/precision=2},
+  ticklabel style={font=\footnotesize}, label style={font=\footnotesize}]
+\addplot[draw=black, fill=white] coordinates {(1,23.41) (2,8.08) (3,0.86) (4,0.83) (5,0.82)};
+\end{axis}
+\end{tikzpicture}
+\caption{Five submissions of the same trivial job to three container workers
+on one host (emulated). 1: the environment is built and sent whole; 2: a
+worker that does not yet hold it receives it whole; 3--5: the worker holds
+it and only the workspace is sent.}
 \label{fig:cache}
 \end{figure}
 
@@ -181,7 +233,33 @@ each $N$; state the measured range as the claim's range.}
 \subsection{Design space: division policies in simulation}
 \label{sec:res-sim}
 
-\TBD{From bench/division-sim/results/summary.md, labelled as simulation:
-worst-case regret of admission with submitter racing against pull-only
-division (1.54$\times$ against 18.6$\times$), the simulated alternatives
-P6/P6S, and the partial validation (straggler convergence not reproduced).}
+Before building the division into the system we compared division policies
+in a fluid simulation, and the results in this subsection are simulated. Its
+parameter space covers 2--8 peers, speed spreads of 1--8$\times$, warm,
+partly warm and cold environments of 200\,MB--2\,GB, home links of
+10--100\,Mbit/s and LAN links, local job times of 1--300\,s, estimate errors
+up to $\pm 50\%$ and unannounced stragglers in 30\% of configurations (600
+configurations, 20 seeds each, common random numbers). Regret is measured
+against local execution with the tolerance $d$ of Section~\ref{sec:truth}.
+Admission by a setup-aware model with the submitter racing (P6, the shape of
+Algorithms~\ref{alg:gate} and~\ref{alg:split}) had a worst case of
+$1.54\times$ local time and exceeded local $+\,d$ in 6 of 12{,}000 runs.
+Pull-only self-scheduling with tail cloning, with environments shipped all at
+once (P4) or one at a time, fewest missing bytes first (P5), had a worst case
+of $18.6\times$ and exceeded local $+\,d$ in about 90 runs each: pull hands
+chunks to peers whose transfer alone exceeds the local time. In median
+makespan the setup-aware policy did not beat the best of the pull and
+round-based policies (median paired ratio 1.03, 95\% CI 1.02--1.04): the
+setup term buys safety, not speed. Shipping environments in P5's order closed
+that gap (P6S, median 0.999). P6 and P6S are simulated alternatives, not the
+division PipedPeer ships.
+
+The simulation's validation is partial. Its start-up constants were fitted to
+two lab medians, so the fit is a calibration rather than an independent
+check, and one of those medians used a local time that was inferred rather
+than measured (Section~\ref{sec:lessons}); a lab run in which a peer at a
+tenth of the speed converged over four runs was not reproduced, because the
+simulated policy sends one part per machine while the system paces parts.
+We therefore use the simulation only for paired comparisons between policies
+and quote no absolute time from it.
+% source: bench/division-sim/results/summary.md (Results, regret table, Model validation, Limits).

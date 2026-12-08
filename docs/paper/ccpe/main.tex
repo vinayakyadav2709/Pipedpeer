@@ -21,6 +21,8 @@
 \makeatletter\historydates{}\makeatother
 
 \usetikzlibrary{fit}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
 \usepackage{algorithm}
 \usepackage{algpseudocode}
 
@@ -50,10 +52,10 @@
 Python on a Group's Own Machines}
 \titlemark{KNOWING WHEN NOT TO DISTRIBUTE UNMODIFIED PYTHON}
 
-% Author block as in docs/paper/journal/manuscript.tex (front matter).
-% E-mails there: yateen.vaviya23@spit.ac.in, vinayak.yadav23@spit.ac.in,
-% sahil.gupta23@spit.ac.in, rupali_sawant@spit.ac.in. The class prints only
-% the corresponding author's e-mail; the others go into the submission form.
+% Author order and ORCID as confirmed by the authors (2026-12-09); e-mails
+% from docs/paper/journal/manuscript.tex. The class has one e-mail field
+% (\corres), so the co-authors' e-mails follow the corresponding author's
+% there; enter them in the submission form as well.
 \author[1]{Yateen Vaviya}[https://orcid.org/0009-0001-7063-7790]
 \author[1]{Rupali Sawant}
 \author[1]{Vinayak Yadav}
@@ -64,7 +66,10 @@ Python on a Group's Own Machines}
 Bhavan's Sardar Patel Institute of Technology, }\orgaddress{Bhavan's Campus,
 Old D N Nagar, Munshi Nagar, Andheri West, \state{Mumbai 400058, Maharashtra, }\country{India}}}
 
-\corres{Yateen Vaviya (\email{yateen.vaviya23@spit.ac.in})}
+\corres{Yateen Vaviya (\email{yateen.vaviya23@spit.ac.in}).
+Co-authors: Rupali Sawant (\href{mailto:rupali\string_sawant@spit.ac.in}{rupali\_sawant@spit.ac.in}), Vinayak Yadav
+(\email{vinayak.yadav23@spit.ac.in}), Sahil Gupta
+(\email{sahil.gupta23@spit.ac.in}).}
 \contributed{Yateen Vaviya, Vinayak Yadav and Sahil Gupta contributed equally to this work.}
 \fundingInfo{This research did not receive any specific grant from funding
 agencies in the public, commercial, or not-for-profit sectors.}
@@ -88,6 +93,6 @@ machines | work division | reproducible environments}
 \input{sections/conclusion}
 \input{sections/statements}
 
-\bibliography{refs-old,refs-new}
+\bibliography{refs-old,refs-new,refs-pass2}
 
 \end{document}

@@ -52,7 +52,10 @@ decompositions. Each substituted map first runs a short head of items locally
 to measure the cost of one item and stays local when the remaining work is
 below a dispatch floor. Otherwise it divides the remainder among peers by a
 makespan model fitted to measured rates, while the submitting machine keeps
-taking items from the same queue and re-runs late remote parts. Environments
+taking items from the same queue and re-runs late remote parts. On a first
+run, peer rates come from a join probe and from history the machines share;
+busy peers are discounted, unsteady links are planned at a pessimistic
+estimate, and every estimate ages. Environments
 are Nix closures~\cite{dolstra2004nix}, and a peer receives only the files it
 lacks. Every machine runs the same daemon; there is no head node.
 
@@ -70,17 +73,17 @@ and forced-distributed runs, at \TBD{x\%} of points, with median regret
 \TBD{r} (RQ1, Section~\ref{sec:res-gate}).
 \item On the same points, idiomatic Ray and Dask ports, which never decline,
 are slower than plain local Python at \TBD{y\%} and \TBD{z\%} of points
-(RQ2, Section~\ref{sec:res-baselines}), while needing \TBD{} changed lines
-and \TBD{} setup commands per machine against none for PipedPeer (RQ3,
-Section~\ref{sec:res-adoption}).
+(RQ2, Section~\ref{sec:res-baselines}), while needing 6 to 72 changed lines
+per workload and four setup commands per machine, against no changed line and
+one command for PipedPeer (RQ3, Section~\ref{sec:res-adoption}).
 \item From 2 to 33 machines, \TBD{scale claim as measured: task throughput,
 strong and weak scaling and cold join against Ray and Dask} (RQ5,
 Section~\ref{sec:res-scale}).
-\item Four design rules, each with the measured cost of the alternative it
-replaced: patching on first import ($1.24\times$ start-up against
-$20.0\times$), environment shipping off the critical path, division by
-measured speed with a local race, and checking where work ran
-(Section~\ref{sec:lessons}).
+\item Four design rules, each with its measured evidence: patch libraries on
+first import ($1.51\times$ start-up against $7.73\times$ for patching at
+interpreter start), keep environment shipping off the critical path, measure
+every baseline in the configuration the job actually ran, and check where
+the work ran before trusting a result (Section~\ref{sec:lessons}).
 \end{enumerate}
 
 \paragraph{Scope} The main setting is a group's own machines, from two to a

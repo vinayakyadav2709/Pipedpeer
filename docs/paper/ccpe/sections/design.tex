@@ -143,15 +143,77 @@ the per-part model below does not see.
 \item \emph{Start-up and transfer, by fitted rates.} Above the floor, the
 daemon plans shares from per-device rates fitted by least squares to the
 parts each device has returned (time $=$ setup $+$ items/rate, per device and
-function) and divides the tail by Algorithm~\ref{alg:split}. A device whose
-setup reaches the makespan is dropped, so a plan may keep everything local.
-A peer with no measurement starts from a prior based on its core count.
+function) and divides the tail by Algorithm~\ref{alg:split}. A part's time
+includes moving its items, so the transfer term of Eq.~\eqref{eq:rate} is
+inside the fitted rate. A device whose setup reaches the makespan is dropped,
+so a plan may keep everything local. A device that has not yet returned a
+part for the function starts from a prior (below).
 \item \emph{Missing environment, by exclusion.} Only peers that already hold
 the script's closure are offered items; a peer that lacks it receives the
 closure in the background (Section~\ref{sec:env}) and joins later calls. The
 term $E_i/B_i$ is therefore paid outside the map rather than estimated inside
 it.
 \end{enumerate}
+\paragraph{Priors for a first run} On the first call of a function, no peer
+has returned a part, and a guess from core counts is wrong whenever a
+machine's CPU quota or per-core speed differs from the submitter's. The
+daemon takes a peer's rate from the first source that has one: the fit over
+the parts of the current window; the rates measured in earlier runs, its own
+first and then those that other members shared; a join probe; and only then
+the core count. The \emph{join probe} runs when the daemon first sees a peer
+or the peer's hardware changes: the peer times a fixed integer loop on one
+core and on every core it may use, counting usable cores from its CPU quota
+and CPU set rather than the host's count, and the submitter times one round
+trip and one 2\,MiB transfer. The ratio of the peer's calibrated throughput
+to the submitter's, times the submitter's measured rate for the function,
+seeds the peer's rate. Members also exchange \emph{shared history}, a
+summary per device and function (rate, sample count, spread, time of the last
+observation), over their authenticated links. A received entry is a prior
+weighted below the receiver's own observations; it keeps the sender's
+timestamp, never overrides local data, and the newest entry wins.
+% source: src/internal/daemonapi/poolrates.go (peerRateSrc order); poolprobe.go (calibration, usable cores from cpu.max, 2 MiB link probe); poolstats.go (shared entries).
+
+\paragraph{Live load} A peer that another program keeps busy delivers less
+than its rate. Each daemon reports its CPU load every 10\,s; when a peer's
+latest report is at most 15\,s old, the plan scales a prior-sourced rate by
+$1 - u/2$ for a busy fraction $u$, the share of a busy core that the kernel's
+fair scheduler gives a new process. A rate fitted in the current window
+already reflects the load and is not discounted, nor is a peer that holds
+parts of the same call, whose load is partly that call's own work. The local
+race (below) remains the backstop when the discount is wrong.
+% source: src/internal/daemonapi/poolrates.go (loadFactor, poolLoadFresh = 15 s).
+
+\paragraph{Unsteady links} Each daemon keeps, per peer, the bandwidth of
+recent transfers and the round-trip time, read from the QUIC connection's own
+estimator~\cite{rfc9002} when the peer is reached across networks and from
+short HTTP pings on the pool's own connection otherwise. Bandwidth and
+round-trip time are each kept as a window of eight timestamped samples; a
+sample is clipped to a band around the weighted median before it is
+averaged, so one bad transfer moves the estimate little, and when the newest
+three samples agree with each other and lie outside the band, the older ones
+are dropped, so a link that changed is believed within a few samples. From the
+weighted mean and the mean absolute deviation $\sigma$ of each quantity, the
+gates use a pessimistic estimate: the mean bandwidth less $k\sigma$ (but at
+least a tenth of the mean) and the mean round-trip time plus $k\sigma$, with
+$k = 1$ by default. For the numerical gate, $\bar{B}$ is this estimate for the
+median peer. A link that
+swings therefore needs a larger expected gain before work moves over it,
+while a steady link is used at its measured speed.
+% source: src/internal/daemonapi/poollink.go (window 8, clip band, regime change after 3 agreeing samples, pessimistic, PIPEDPEER_LINK_K); src/internal/internet/linkrtt.go (QUIC RTT); transfer.py (_pessimistic_bw).
+
+\paragraph{Every estimate ages} No estimate is kept forever, because a
+machine that was slow for two hours and then idle for two days should not be
+planned as slow, and a link degraded for an evening should be trusted again
+once it recovers. Each sample's weight halves after a fixed half-life and the
+sample is dropped after a maximum age (Table~\ref{tab:params}): ten minutes
+and one hour for link samples and for the part times of the current window;
+twelve hours for rates carried between runs, which are dropped after seven
+days and, for shared entries, after three; a join probe is refreshed after a
+day and ignored after a week. An estimate that has aged out falls back to the
+next source in the order above, ending at the core-count guess; the measured
+head runs on every call regardless.
+% source: poollink.go (10 min, 1 h); poolrates.go (rateObsHalfLife 10 min, rateObsMaxAge 1 h); poolstats.go (12 h, 7 d, shared 3 d); poolprobe.go (24 h, 7 d).
+
 Algorithm~\ref{alg:gate} summarises the gate. The same head-and-floor gate
 applies to \texttt{joblib}; NumPy and pandas
 operations use the inequality of Section~\ref{sec:cost}. Each decision is
@@ -192,7 +254,12 @@ Ray and Dask do, leaves the decision to the user; RQ2 measures its cost.
 \emph{A static threshold on item count or payload} ignores the cost of an
 item, which varies by orders of magnitude between calls of one program.
 \emph{Offline calibration} per application~\cite{bystrov2024resource} needs a
-benchmark run before the real one and goes stale when a peer is busy.
+benchmark run before the real one and goes stale when a peer is busy; the
+join probe instead calibrates the machine once, independent of the
+application, and serves only as a prior that measured parts replace.
+\emph{Trusting the mean of a link} plans an unsteady link at a speed it
+often does not deliver; the pessimistic estimate costs a steady link nothing,
+because its deviation is small.
 \emph{Pull-only self-scheduling} without admission avoids a model but lets a
 slow or far peer hold the last items; in simulation its worst-case regret was
 far higher than admission with a local race (Section~\ref{sec:res-sim}). The
@@ -220,9 +287,12 @@ uniform machines~\cite{graham1969bounds,hochbaum1988uniform} with a setup
 term. The fit excludes each device's first part for a function, because that
 part carries one-time costs (starting the worker processes, loading the
 kernel); those costs are therefore not in the prediction, and the floor and
-the local race bound their effect. \TBD{one sentence from the 8:2:1
-diagnosis (docs/benchmarks/split-diagnosis.md) on what this exclusion costs,
-and whether the shipped division changed.}
+the local race bound their effect. On an emulated lab of 1-, 8-, 2- and
+1-CPU machines, division by fitted rates, division by headcount and the
+prior-only division of a first run finished within 0.1\,s of one another once
+the head and the environment announcement were accounted for
+(Section~\ref{sec:res-diag}), so the exclusion did not decide that case.
+% source: docs/benchmarks/split-diagnosis.md ("Cause").
 % source: src/internal/daemonapi/poolrates.go (least-squares fit; first part skipped; core-count prior); src/internal/schedule/schedule.go (Compute drops devices whose setup reaches the makespan).
 
 \begin{algorithm}[t]
@@ -253,7 +323,8 @@ per byte is lower on the cluster:
 Payload size cancels, so size enters as separate rules: at least two
 machines and 32\,MiB, and pandas work below 8\,FLOP/B stays local up to
 512\,MiB. Indivisible work (a singular value decomposition) moves when its
-transfer costs under half the local time. The factor 1.3 and the throughput
+transfer, including the pessimistic round-trip time, costs under half the
+local time. The factor 1.3 and the throughput
 constants are coarse, hand-set values that we did not calibrate across
 hardware; on the machines we tested, local BLAS outruns a CPU cluster's
 transport, so dense products stay local.
