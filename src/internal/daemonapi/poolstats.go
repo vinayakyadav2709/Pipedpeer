@@ -13,10 +13,12 @@ import (
 	"errors"
 	"io/fs"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -54,7 +56,18 @@ const (
 	poolStatsFoldPseudo = 2.0
 	poolStatsMaxKeys    = 1000
 	poolSharedMaxSend   = 500
-	poolStatsOverhead   = 0.05 // assumed dispatch floor until o is measured
+	// A shared rate more than this factor away from the rate this daemon
+	// scales from its own measurements is not used; past poolSharedMaxRate
+	// items/s it is not accepted at all (no Python function runs a billion
+	// items a second).
+	poolSharedPlausible = 10.0
+	poolSharedMaxRate   = 1e9
+	// The speed index stays in this band: a machine 10x faster or slower
+	// per core x MHz than another is already an outlier, and an unbounded
+	// index once compounded to +Inf (review H1).
+	poolSpeedMin      = 0.1
+	poolSpeedMax      = 10.0
+	poolStatsOverhead = 0.05 // assumed dispatch floor until o is measured
 	// A run is the stretch of parts with no gap longer than this; the next
 	// part after a longer gap starts a new run and folds the last one in.
 	poolStatsRunGap  = 5 * time.Minute
@@ -182,14 +195,42 @@ func (e *poolStatEntry) rate(now time.Time) float64 {
 
 func poolStatKey(machine, fn string) string { return machine + "\x00" + fn }
 
+// finitePos: a usable rate, never NaN or an infinity.
+func finitePos(x float64) bool { return x > 0 && !math.IsInf(x, 0) && !math.IsNaN(x) }
+
+func finite(xs ...float64) bool {
+	for _, x := range xs {
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// finite reports whether every number in e can be persisted and planned with.
+func (e *poolStatEntry) finite() bool {
+	return finite(e.R, e.Dev, e.O, e.RunR, e.RunO, e.ShiftR, e.S)
+}
+
+// isNodeKey: a node id, not an address fallback key (pm.key falls back to
+// the peer's address, which on another machine names another node).
+func isNodeKey(m string) bool {
+	if m == "" || net.ParseIP(strings.Trim(m, "[]")) != nil {
+		return false
+	}
+	_, _, err := net.SplitHostPort(m)
+	return err != nil
+}
+
 type poolStatsStore struct {
 	path    string
 	mu      sync.Mutex
 	entries map[string]*poolStatEntry
 	timer   *time.Timer
 	// shared holds what trusted peers measured (A2), keyed like entries,
-	// persisted next to path as poolshared.json. Only a prior: never
-	// consulted for a (node, fn) this daemon has measured itself.
+	// persisted next to path as poolshared.json. Only a prior: consulted
+	// for a (node, fn) only while this daemon has no usable rate of its own
+	// for it, and never blended into one.
 	shared     map[string]*poolStatEntry
 	sharedPath string
 	// capOf is a machine's probed capacity (poolprobe.go), nil when no
@@ -228,8 +269,24 @@ func readPoolStatsFile(path string) map[string]*poolStatEntry {
 	return m
 }
 
+// dropNonFinite removes entries holding NaN or an infinity, which JSON
+// cannot carry and no plan may use; st.mu held.
+func dropNonFinite(m map[string]*poolStatEntry, path string) {
+	for k, e := range m {
+		if e != nil && e.finite() {
+			continue
+		}
+		machine, fn := splitPoolStatKey(k)
+		log.Error().Str("path", path).Str("machine", machine).Str("fn", fn).
+			Msg("pool stats: entry holds a non-finite value; not persisting it and dropping it")
+		delete(m, k)
+	}
+}
+
 func (st *poolStatsStore) save() error {
 	st.mu.Lock()
+	dropNonFinite(st.entries, st.path)
+	dropNonFinite(st.shared, st.sharedPath)
 	b, err := json.Marshal(st.entries)
 	var sb []byte
 	if err == nil {
@@ -319,12 +376,11 @@ func (st *poolStatsStore) put(machine, fn string, e *poolStatEntry) {
 	st.entries[k] = e
 }
 
-// hwPrior is the cold-start rate for fn on machine: the same function's
-// rate on another machine, scaled by cores x MHz and both speed indexes.
-// st.mu held.
-func (st *poolStatsStore) hwPrior(machine, fn string, cur poolHW, now time.Time, hwOf func(string) (poolHW, bool)) (float64, bool) {
+// hwBest is the freshest other machine's entry for fn that a cold prior
+// can scale from; st.mu held.
+func (st *poolStatsStore) hwBest(machine, fn string, cur poolHW, now time.Time, hwOf func(string) (poolHW, bool)) (*poolStatEntry, string, bool) {
 	if cur.score() <= 0 {
-		return 0, false
+		return nil, "", false
 	}
 	var best *poolStatEntry
 	var bestM string
@@ -339,11 +395,33 @@ func (st *poolStatsStore) hwPrior(machine, fn string, cur poolHW, now time.Time,
 		if h, ok := hwOf(m); ok && !e.HW.same(h) {
 			continue // that machine changed; its entry goes on its next use
 		}
+		if !finitePos(e.rate(now)) {
+			continue
+		}
 		if best == nil || e.TLast > best.TLast {
 			best, bestM = e, m
 		}
 	}
-	if best == nil {
+	return best, bestM, best != nil
+}
+
+// hwScaled is the best other machine's rate for fn scaled to machine by
+// cores x MHz and that other machine's speed index, without machine's own:
+// what machine would do if it were average. st.mu held.
+func (st *poolStatsStore) hwScaled(machine, fn string, cur poolHW, now time.Time, hwOf func(string) (poolHW, bool)) (float64, string, bool) {
+	best, bestM, ok := st.hwBest(machine, fn, cur, now, hwOf)
+	if !ok {
+		return 0, "", false
+	}
+	return best.rate(now) * cur.score() / best.HW.score() / st.speed(bestM, now), bestM, true
+}
+
+// hwPrior is the cold-start rate for fn on machine: the same function's
+// rate on another machine, scaled by both machines' probed capacities when
+// both were probed, else by cores x MHz and both speed indexes. st.mu held.
+func (st *poolStatsStore) hwPrior(machine, fn string, cur poolHW, now time.Time, hwOf func(string) (poolHW, bool)) (float64, bool) {
+	best, bestM, ok := st.hwBest(machine, fn, cur, now, hwOf)
+	if !ok {
 		return 0, false
 	}
 	if st.capOf != nil {
@@ -355,12 +433,14 @@ func (st *poolStatsStore) hwPrior(machine, fn string, cur poolHW, now time.Time,
 			return best.rate(now) * cm / cb, true
 		}
 	}
-	return best.rate(now) * cur.score() / best.HW.score() * st.speed(machine, now) / st.speed(bestM, now), true
+	r, _, _ := st.hwScaled(machine, fn, cur, now, hwOf)
+	r *= st.speed(machine, now)
+	return r, finitePos(r)
 }
 
 // speed is the machine's speed index, decaying toward 1 with age.
 func (st *poolStatsStore) speed(machine string, now time.Time) float64 {
-	if e := st.entries[poolStatKey(machine, poolStatsAnyFn)]; e != nil && e.S > 0 {
+	if e := st.entries[poolStatKey(machine, poolStatsAnyFn)]; e != nil && finitePos(e.S) {
 		w := ageWeight(now.Sub(time.Unix(e.TLast, 0)), poolStatsHalfLife)
 		return 1 + (e.S-1)*w
 	}
@@ -384,6 +464,12 @@ func (st *poolStatsStore) coldPrior(machine, fn string, cur poolHW, curOK bool, 
 	}
 	age := now.Sub(time.Unix(se.TLast, 0))
 	if age > poolSharedMaxAge {
+		delete(st.shared, k)
+		return hw, hwOK
+	}
+	if hwOK && (se.R > hw*poolSharedPlausible || se.R < hw/poolSharedPlausible) {
+		log.Warn().Str("machine", machine).Str("fn", fn).Float64("shared", se.R).Float64("scaled_own", hw).
+			Msg("pool stats: shared rate implausible against this node's own measurements; dropping it")
 		delete(st.shared, k)
 		return hw, hwOK
 	}
@@ -426,11 +512,41 @@ func (st *poolStatsStore) prior(machine, fn string, now time.Time, hwOf func(str
 	if o <= 0 {
 		o = poolStatsOverhead
 	}
-	r, ok := e.aged(now, cold, coldOK)
+	// This daemon's own rate ages toward what its own measurements scale
+	// to, never toward a peer's shared entry (review M1); a shared entry is
+	// used only once the own rate is no longer usable.
+	hw, hwOK := st.hwPrior(machine, fn, cur, now, hwOf)
+	r, ok := e.aged(now, hw, hwOK)
 	if !ok {
 		return cold, poolStatsOverhead, coldOK
 	}
 	return r, o, true
+}
+
+// stalePrior is this daemon's own rate for fn on machine at any age up to
+// poolStatsMaxAge, with its age weight (1 new, 1/2 per poolStatsHalfLife):
+// what the plan blends with the join probe's prior once prior() no longer
+// uses it (review M9). ok=false with no own entry.
+func (st *poolStatsStore) stalePrior(machine, fn string, now time.Time, hwOf func(string) (poolHW, bool)) (r, o, w float64, ok bool) {
+	cur, curOK := hwOf(machine)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	e := st.get(machine, fn, cur, curOK, now)
+	if e == nil {
+		return 0, 0, 0, false
+	}
+	if e.live(now) {
+		return e.RunR, e.RunO, 1, finitePos(e.RunR)
+	}
+	e.fold()
+	if !finitePos(e.R) {
+		return 0, 0, 0, false
+	}
+	o = e.O
+	if o <= 0 {
+		o = poolStatsOverhead
+	}
+	return e.R, o, ageWeight(now.Sub(time.Unix(e.rTime(), 0)), poolStatsHalfLife), true
 }
 
 func (st *poolStatsStore) observe(machine, fn string, items int, computeSec, elapsedSec float64, now time.Time, hwOf func(string) (poolHW, bool)) {
@@ -439,10 +555,16 @@ func (st *poolStatsStore) observe(machine, fn string, items int, computeSec, ela
 	}
 	x := float64(items) / computeSec
 	ov := math.Max(0, elapsedSec-computeSec)
+	if !finitePos(x) || !finite(ov) {
+		log.Warn().Str("machine", machine).Str("fn", fn).Int("items", items).Float64("compute_s", computeSec).
+			Float64("elapsed_s", elapsedSec).Msg("pool stats: part timing gives a non-finite rate; not recorded")
+		return
+	}
 	cur, curOK := hwOf(machine)
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	cold, coldOK := st.coldPrior(machine, fn, cur, curOK, now, hwOf)
+	hw, hwOK := st.hwPrior(machine, fn, cur, now, hwOf)
 	e := st.get(machine, fn, cur, curOK, now)
 	if e == nil {
 		e = &poolStatEntry{}
@@ -450,9 +572,11 @@ func (st *poolStatsStore) observe(machine, fn string, items int, computeSec, ela
 	}
 	if !e.live(now) {
 		e.fold()
-		// Seed the run with the aged prior as one pseudo-observation.
+		// Seed the run with the aged prior as one pseudo-observation: the
+		// own rate aged toward the hardware prior (never a shared entry,
+		// M1), else the cold prior.
 		e.RunR, e.RunO = 0, e.O
-		if r, ok := e.aged(now, cold, coldOK); ok {
+		if r, ok := e.aged(now, hw, hwOK); ok {
 			e.RunR = r
 			e.RunFresh = now.Sub(time.Unix(e.rTime(), 0)) < poolStatsFreshSeed
 		} else if coldOK {
@@ -466,20 +590,29 @@ func (st *poolStatsStore) observe(machine, fn string, items int, computeSec, ela
 	if curOK {
 		e.HW = cur
 	}
-	if hw, ok := st.hwPrior(machine, fn, cur, now, hwOf); ok && hw > 0 {
-		// Speed index: what this machine does beyond its cores x MHz.
-		ratio := x / (hw / st.speed(machine, now))
+	if base, _, ok := st.hwScaled(machine, fn, cur, now, hwOf); ok && finitePos(base) {
+		// Speed index: what this machine does beyond its cores x MHz. The
+		// reference never contains this machine's own index, so the index
+		// settles at the measured ratio (an EWMA with a fixed point); a
+		// reference that did contain it multiplied it by the same factor on
+		// every part (review H1).
+		ratio := math.Max(poolSpeedMin, math.Min(poolSpeedMax, x/base))
 		se := st.get(machine, poolStatsAnyFn, cur, curOK, now)
 		if se == nil {
 			se = &poolStatEntry{S: 1}
 			st.put(machine, poolStatsAnyFn, se)
 		}
-		se.S = st.speed(machine, now) // aged before it learns
-		se.S = (1-poolStatsAlpha)*se.S + poolStatsAlpha*ratio
+		s := st.speed(machine, now) // aged before it learns
+		s = (1-poolStatsAlpha)*s + poolStatsAlpha*ratio
+		se.S = math.Max(poolSpeedMin, math.Min(poolSpeedMax, s))
 		se.TLast = now.Unix()
 		if curOK {
 			se.HW = cur
 		}
+	}
+	if !e.finite() {
+		log.Error().Str("machine", machine).Str("fn", fn).Msg("pool stats: update gave a non-finite value; dropping the entry")
+		delete(st.entries, poolStatKey(machine, fn))
 	}
 	st.saveSoon()
 }
@@ -552,8 +685,11 @@ func (st *poolStatsStore) sharedSummary(now time.Time, max int) []poolSharedEntr
 		if f == poolStatsAnyFn || e.N == 0 || now.Sub(time.Unix(e.TLast, 0)) > poolSharedMaxAge {
 			continue
 		}
+		if !isNodeKey(m) {
+			continue // an address key: on the receiver it names another node (M8)
+		}
 		r := e.rate(now)
-		if r <= 0 {
+		if !finitePos(r) || !finite(e.Dev) {
 			continue
 		}
 		out = append(out, poolSharedEntry{Node: m, Fn: f, R: r, Dev: e.Dev, N: e.N, TLast: e.TLast, HW: e.HW})
@@ -566,19 +702,26 @@ func (st *poolStatsStore) sharedSummary(now time.Time, max int) []poolSharedEntr
 }
 
 // mergeShared takes a trusted peer's summary: per (node, fn) the newest
-// entry wins, entries past poolSharedMaxAge or malformed are skipped, a
-// timestamp in the future is clamped to now. It returns how many were kept.
-func (st *poolStatsStore) mergeShared(from string, es []poolSharedEntry, now time.Time) int {
+// entry wins, entries past poolSharedMaxAge or malformed are skipped. skew
+// is the sender's clock minus this one's (measured at the pull); every
+// timestamp is moved back by it, so a sender whose clock runs ahead does
+// not win "newest" with old data and one whose clock is behind does not
+// lose fresh data (review M3). A timestamp still in the future is clamped
+// to now. It returns how many were kept; the rest are counted in the log.
+func (st *poolStatsStore) mergeShared(from string, es []poolSharedEntry, skew time.Duration, now time.Time) int {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	kept, bad := 0, 0
+	kept, bad, stale := 0, 0, 0
+	shift := int64(skew / time.Second)
 	for _, se := range es {
-		if se.Node == "" || se.Fn == "" || se.Fn == poolStatsAnyFn || !(se.R > 0) || math.IsInf(se.R, 0) || se.N <= 0 {
+		if !isNodeKey(se.Node) || se.Fn == "" || se.Fn == poolStatsAnyFn || !finitePos(se.R) || se.R > poolSharedMaxRate ||
+			!finite(se.Dev) || se.Dev < 0 || se.N <= 0 {
 			bad++
 			continue
 		}
-		t := min(se.TLast, now.Unix())
+		t := min(se.TLast-shift, now.Unix())
 		if now.Sub(time.Unix(t, 0)) > poolSharedMaxAge {
+			stale++
 			continue
 		}
 		k := poolStatKey(se.Node, se.Fn)
@@ -599,7 +742,11 @@ func (st *poolStatsStore) mergeShared(from string, es []poolSharedEntry, now tim
 		kept++
 	}
 	if bad > 0 {
-		log.Warn().Str("from", from).Int("skipped", bad).Msg("pool stats: malformed shared entries skipped")
+		log.Warn().Str("from", from).Int("skipped", bad).Msg("pool stats: malformed, address-keyed or implausible shared entries skipped")
+	}
+	if stale > 0 {
+		log.Info().Str("from", from).Int("skipped", stale).Dur("clock_skew", skew).
+			Msg("pool stats: shared entries past their max age skipped")
 	}
 	if kept > 0 {
 		st.saveSoon()
@@ -692,6 +839,12 @@ func capsHW(c map[string]string) (poolHW, bool) {
 // or a cores x MHz estimate from another machine that ran fn.
 func (s *Server) poolPrior(machine, fn string) (itemsPerSec, overheadSec float64, ok bool) {
 	return s.poolStats().prior(machine, fn, time.Now(), s.poolHWOf)
+}
+
+// poolStale is this node's own rate for fn on machine at any age up to
+// the stats' max age, with its age weight (see stalePrior).
+func (s *Server) poolStale(machine, fn string) (r, o, w float64, ok bool) {
+	return s.poolStats().stalePrior(machine, fn, time.Now(), s.poolHWOf)
 }
 
 // poolObserve records one completed warm part (the first part per node and

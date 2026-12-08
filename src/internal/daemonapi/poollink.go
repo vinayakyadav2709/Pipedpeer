@@ -1,7 +1,6 @@
 package daemonapi
 
 import (
-	"fmt"
 	"io"
 	"log"
 	"math"
@@ -241,18 +240,25 @@ func (s *Server) SetLinkRTT(f func(nodeOrAddr string) (srtt, dev time.Duration, 
 	setLinkRTTHook(f)
 }
 
+// quicRTT is the QUIC RTT of the path pool traffic to the peer takes: looked
+// up by addr, the address the requests dial (a forwarder address when they
+// go over internet mode). The node id is used only when no address is known:
+// a peer reached over LAN TCP may also hold an internet-mode connection, and
+// that path's RTT is not this one's (review L7).
 func quicRTT(addr, key string) (srtt, dev time.Duration, ok bool) {
 	h := linkRTTHook.Load()
 	if h == nil {
 		return 0, 0, false
 	}
-	for _, id := range []string{addr, key} {
-		if id == "" {
-			continue
-		}
-		if srtt, dev, ok = (*h)(id); ok && srtt > 0 {
-			return srtt, dev, true
-		}
+	id := addr
+	if id == "" {
+		id = key
+	}
+	if id == "" {
+		return 0, 0, false
+	}
+	if srtt, dev, ok = (*h)(id); ok && srtt > 0 {
+		return srtt, dev, true
 	}
 	return 0, 0, false
 }
@@ -323,7 +329,9 @@ func setLinkPinger(f func(addr, key string)) {
 // the shared connection and measure the transfer, not the path.
 func beginSend(key string) (done func()) {
 	links.Lock()
-	linkFor(key).sending++
+	l := linkFor(key)
+	l.sending++
+	l.sends++
 	links.Unlock()
 	var once sync.Once
 	return func() {
@@ -367,9 +375,20 @@ func ensureRTT(addr, key string) {
 	l.saidNoQUIC = true
 	links.Unlock()
 	if first {
-		log.Printf("[link] no QUIC RTT for %s (%s); measuring RTT with HTTP pings to /health", key, addr)
+		log.Printf("[link] no QUIC RTT for %s (%s); measuring RTT with HTTP pings", key, addr)
 	}
 	go (*ping)(addr, key)
+}
+
+// sendCount is how many pool requests to key have started: a ping compares
+// it before and after its GET to tell whether one overlapped.
+func sendCount(key string) uint64 {
+	links.Lock()
+	defer links.Unlock()
+	if l := links.m[key]; l != nil {
+		return l.sends
+	}
+	return 0
 }
 
 // pingInFlight reports whether a ping round to key is running.
@@ -384,8 +403,17 @@ func pingInFlight(key string) bool {
 // postPeer, so a ping measures the path pool bodies take.
 var pingClient = &http.Client{Timeout: pingTimeout}
 
-// pingPeer times pingRounds GETs of /health; the first may include a new
-// connection's handshake and is not recorded.
+// pingPath is the ping request: the link probe's empty blob, which answers
+// without work. /health (which reads memory, CPU, cgroups and GPUs on every
+// call, review L9) is the fallback for a peer of an older build.
+const (
+	pingPath       = "/v1/pool/probe/blob?bytes=0"
+	pingPathHealth = "/health"
+)
+
+// pingPeer times pingRounds GETs of pingPath; the first may include a new
+// connection's handshake and is not recorded, nor is a round a pool request
+// to the peer overlapped (it measured the queue behind that body).
 func pingPeer(addr, key string) {
 	defer func() {
 		links.Lock()
@@ -394,25 +422,49 @@ func pingPeer(addr, key string) {
 		}
 		links.Unlock()
 	}()
+	links.Lock()
+	path := pingPath
+	if l := links.m[key]; l != nil && l.pingHealth {
+		path = pingPathHealth
+	}
+	links.Unlock()
 	for i := 0; i < pingRounds; i++ {
 		if sendInFlight(key) {
 			log.Printf("[link] ping round to %s (%s) stopped after %d of %d: a pool request is in flight; next round in %v", key, addr, i, pingRounds, pingEvery)
 			return
 		}
+		sends := sendCount(key)
 		start := time.Now()
-		resp, err := pingClient.Get(fmt.Sprintf("http://%s/health", addr))
+		resp, err := pingClient.Get("http://" + addr + path)
 		if err != nil {
 			log.Printf("[link] ping to %s (%s) failed: %v", key, addr, err)
 			return
 		}
 		_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
+		d := time.Since(start)
 		if err != nil {
 			log.Printf("[link] ping to %s (%s): reading reply: %v", key, addr, err)
 			return
 		}
+		if resp.StatusCode == http.StatusNotFound && path == pingPath {
+			log.Printf("[link] %s (%s) has no %s (older build); pinging %s instead", key, addr, pingPath, pingPathHealth)
+			path = pingPathHealth
+			links.Lock()
+			linkFor(key).pingHealth = true
+			links.Unlock()
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			log.Printf("[link] ping to %s (%s) answered %s; no RTT this round", key, addr, resp.Status)
+			return
+		}
+		if sendCount(key) != sends {
+			log.Printf("[link] ping to %s (%s) overlapped a pool request; sample dropped", key, addr)
+			continue
+		}
 		if i > 0 {
-			observeRTT(key, time.Since(start))
+			observeRTT(key, d)
 		}
 	}
 }
@@ -461,14 +513,19 @@ func linkReportFor(where string) *linkReport {
 // linkStatsFields are the link fields of /v1/pool/stats (integers, each only
 // when measured): link_bytes_per_sec and link_bytes_per_sec_dev are sums over
 // peers (the shim's cost models expect the aggregate); link_rtt_us and
-// link_rtt_dev_us are the median peer's RTT and its deviation.
-func linkStatsFields() map[string]int64 {
+// link_rtt_dev_us are the median peer's RTT and its deviation. keep selects
+// the peers in the pool now (nil = every measured link): a peer that left
+// within the hour would otherwise still add its bandwidth, and the shim,
+// dividing by the current peer count, overstate each link (review L6).
+func linkStatsFields(keep func(key, addr string) bool) map[string]int64 {
 	out := map[string]int64{}
 	links.Lock()
 	type peer struct{ key, addr string }
 	var peers []peer
 	for k, l := range links.m {
-		peers = append(peers, peer{k, l.addr})
+		if keep == nil || keep(k, l.addr) {
+			peers = append(peers, peer{k, l.addr})
+		}
 	}
 	links.Unlock()
 	var sum, sumDev float64

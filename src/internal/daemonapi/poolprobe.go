@@ -36,6 +36,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/pipedpeer/pipedpeer/internal/cgroups"
+	"github.com/pipedpeer/pipedpeer/internal/heartbeat"
 	"github.com/pipedpeer/pipedpeer/internal/userdir"
 )
 
@@ -48,15 +49,26 @@ const (
 	// at most while refreshes fail.
 	poolProbeFresh  = 24 * time.Hour
 	poolProbeMaxAge = 7 * 24 * time.Hour
-	// A failed probe is retried after this, not on every plan.
-	poolProbeRetry = 10 * time.Minute
-	// How long a plan waits for a probe already running (or started for
-	// it) before it plans with the older prior.
-	poolProbePlanWait = 1500 * time.Millisecond
-	// Link probe: one transfer of this size, and the largest a peer serves.
-	poolProbeLinkBytes = 2 << 20
+	// A failed probe is retried after this, doubling per consecutive
+	// failure up to poolProbeRetryMax: a peer whose probe cannot succeed
+	// costs a few attempts a day, not one every 10 minutes for ever.
+	poolProbeRetry    = 10 * time.Minute
+	poolProbeRetryMax = 24 * time.Hour
+	// A probe taken while the peer was busier than this (CPU percent, from
+	// its own windowed reading) reads low: it is used, and refreshed after
+	// poolProbeRetry instead of poolProbeFresh.
+	poolProbeBusyPct = 50.0
+	// A peer whose one-core speed is more than this factor from this
+	// node's is not believed: the plan falls back to the core-count prior.
+	poolProbeCoreRatioMax = 16.0
+	// Link probe: one transfer of up to this size, and the largest a peer
+	// serves. The transfer has its own deadline (poolProbeLinkTimeout);
+	// what arrived by then gives the bandwidth, from poolProbeLinkMin bytes.
+	poolProbeLinkBytes = 1 << 20
+	poolProbeLinkMin   = 16 << 10
 	poolProbeBlobMax   = 4 << 20
-	poolProbeTimeout   = 5 * time.Second
+	// Timeout of the calibration request alone.
+	poolProbeTimeout = 5 * time.Second
 	// A peer reuses its calibration for this long, so several submitters
 	// joining at once do not each cost it a second of CPU.
 	poolProbeReuse = time.Minute
@@ -77,6 +89,7 @@ type poolProbe struct {
 	HW          poolHW  `json:"hw"`
 	RTTSec      float64 `json:"rtt_s,omitempty"`
 	LinkBps     float64 `json:"link_bytes_per_sec,omitempty"`
+	Busy        float64 `json:"busy_pct,omitempty"` // peer CPU busy when it calibrated
 	At          int64   `json:"at"`
 }
 
@@ -147,19 +160,87 @@ func calibrate(usable float64) (ops, perCore float64) {
 	return math.Min(ops, perCore*usable), perCore
 }
 
+// poolProbeLinkTimeout bounds the link transfer; a variable so tests can
+// shorten it.
+var poolProbeLinkTimeout = 3 * time.Second
+
+// probeFail is a node's run of consecutive probe failures.
+type probeFail struct {
+	at time.Time
+	n  int
+}
+
+// backoff is how long after the last failure the next attempt waits.
+func (f probeFail) backoff() time.Duration {
+	d := poolProbeRetry
+	for i := 1; i < f.n && d < poolProbeRetryMax; i++ {
+		d *= 2
+	}
+	return min(d, poolProbeRetryMax)
+}
+
+// freshFor is how long a probe is used before a refresh is due.
+func (p *poolProbe) freshFor() time.Duration {
+	if p.Busy > poolProbeBusyPct {
+		return poolProbeRetry
+	}
+	return poolProbeFresh
+}
+
+// check refuses an answer that cannot be a capacity of node: another wire
+// version, another node (an address reused by another machine, review L3),
+// no or non-finite capacity, or more than its usable cores times one core
+// (review M4).
+func (p *poolProbe) check(node string) error {
+	switch {
+	case p.Version != poolProbeVersion:
+		return fmt.Errorf("probe version %d, this build speaks %d", p.Version, poolProbeVersion)
+	case p.Node != node:
+		return fmt.Errorf("probe answered by node %q, asked %q", p.Node, node)
+	case !finitePos(p.Ops) || !finitePos(p.OpsPerCore) || !finitePos(p.UsableCores):
+		return fmt.Errorf("probe reported no capacity")
+	case p.HostCores > 0 && p.UsableCores > float64(p.HostCores)+1e-9:
+		return fmt.Errorf("probe reports %.1f usable cores of %d", p.UsableCores, p.HostCores)
+	case p.Ops > 1.05*p.OpsPerCore*p.UsableCores:
+		return fmt.Errorf("probe capacity %.3g is more than %.1f cores x one core's %.3g", p.Ops, p.UsableCores, p.OpsPerCore)
+	case !finite(p.RTTSec, p.LinkBps, p.Busy):
+		return fmt.Errorf("probe holds a non-finite value")
+	}
+	return nil
+}
+
+// probeRatio is p's capacity over self's, or ok=false when either is
+// unusable or p's one-core speed is beyond poolProbeCoreRatioMax of this
+// node's (a bad or hostile answer, or a self probe taken under load).
+func probeRatio(self, p poolProbe) (float64, bool) {
+	if !finitePos(self.Ops) || !finitePos(self.OpsPerCore) || !finitePos(p.Ops) || !finitePos(p.OpsPerCore) {
+		return 0, false
+	}
+	if c := p.OpsPerCore / self.OpsPerCore; c > poolProbeCoreRatioMax || c < 1/poolProbeCoreRatioMax {
+		log.Warn().Str("peer", p.Node).Float64("one_core_ratio", c).
+			Msg("pool probe: peer's one-core speed is implausible against this node's; planning with the core-count prior")
+		return 0, false
+	}
+	return p.Ops / self.Ops, true
+}
+
 // probeCache is the submitter's record of probed nodes, one per file.
 type probeCache struct {
 	path     string
 	mu       sync.Mutex
 	entries  map[string]*poolProbe
-	failed   map[string]time.Time
+	failed   map[string]probeFail
 	inflight map[string]chan struct{}
+	// saveMu orders encode-and-write, so a slower writer never renames an
+	// older encoding over a newer one (review L4).
+	saveMu sync.Mutex
+	write  func(path string, b []byte) error // writeFileAtomic; tests delay it
 }
 
 var probeCaches sync.Map // path -> *probeCache
 
 func newProbeCache(path string) *probeCache {
-	pc := &probeCache{path: path, entries: map[string]*poolProbe{}, failed: map[string]time.Time{}, inflight: map[string]chan struct{}{}}
+	pc := &probeCache{path: path, entries: map[string]*poolProbe{}, failed: map[string]probeFail{}, inflight: map[string]chan struct{}{}}
 	b, err := os.ReadFile(path)
 	switch {
 	case os.IsNotExist(err):
@@ -198,6 +279,35 @@ func (pc *probeCache) usable(node string, now time.Time, cur poolHW, curOK bool)
 	return e, true
 }
 
+// state is node's usable probe, if any, and whether a new probe is due:
+// none fresh (a busy one is fresh for poolProbeRetry only) and no failure
+// still inside its back-off; pc.mu held.
+func (pc *probeCache) state(node string, now time.Time, cur poolHW, curOK bool) (e *poolProbe, ok, due bool) {
+	e, ok = pc.usable(node, now, cur, curOK)
+	if ok && now.Sub(time.Unix(e.At, 0)) < e.freshFor() {
+		return e, true, false
+	}
+	if f, failed := pc.failed[node]; failed && now.Sub(f.at) < f.backoff() {
+		return e, ok, false
+	}
+	return e, ok, true
+}
+
+// prune forgets probes past poolProbeMaxAge and failure records past the
+// longest back-off (review L1); pc.mu held.
+func (pc *probeCache) prune(now time.Time) {
+	for k, e := range pc.entries {
+		if now.Sub(time.Unix(e.At, 0)) > poolProbeMaxAge {
+			delete(pc.entries, k)
+		}
+	}
+	for k, f := range pc.failed {
+		if now.Sub(f.at) > poolProbeRetryMax {
+			delete(pc.failed, k)
+		}
+	}
+}
+
 // cached is node's usable probe without probing.
 func (pc *probeCache) cached(node string, now time.Time, cur poolHW, curOK bool) (poolProbe, bool) {
 	pc.mu.Lock()
@@ -208,18 +318,13 @@ func (pc *probeCache) cached(node string, now time.Time, cur poolHW, curOK bool)
 	return poolProbe{}, false
 }
 
-// ensure returns node's probe, running fetch when there is none younger
-// than poolProbeFresh for its current hardware (one fetch per node at a
-// time; a failed one is retried after poolProbeRetry). A failure is logged
-// with the node id and leaves the older probe, if still usable, in use.
+// ensure returns node's probe, running fetch when one is due (one fetch per
+// node at a time). A failure is logged with the node id and leaves the
+// older probe, if still usable, in use; the next attempt backs off.
 func (pc *probeCache) ensure(node string, now time.Time, cur poolHW, curOK bool, fetch func() (poolProbe, error)) (poolProbe, bool) {
 	pc.mu.Lock()
-	e, ok := pc.usable(node, now, cur, curOK)
-	if ok && now.Sub(time.Unix(e.At, 0)) < poolProbeFresh {
-		pc.mu.Unlock()
-		return *e, true
-	}
-	if t, failed := pc.failed[node]; failed && now.Sub(t) < poolProbeRetry {
+	e, ok, due := pc.state(node, now, cur, curOK)
+	if !due {
 		pc.mu.Unlock()
 		if ok {
 			return *e, true
@@ -236,21 +341,20 @@ func (pc *probeCache) ensure(node string, now time.Time, cur poolHW, curOK bool,
 	pc.mu.Unlock()
 
 	res, err := fetch()
+	if err == nil {
+		err = res.check(node)
+	}
 
 	pc.mu.Lock()
 	delete(pc.inflight, node)
 	close(ch)
-	if err == nil && res.Version != poolProbeVersion {
-		err = fmt.Errorf("probe version %d, this build speaks %d", res.Version, poolProbeVersion)
-	}
-	if err == nil && !(res.Ops > 0) {
-		err = fmt.Errorf("probe reported no capacity")
-	}
 	if err != nil {
-		pc.failed[node] = now
+		f := pc.failed[node]
+		f.at, f.n = now, f.n+1
+		pc.failed[node] = f
 		e, ok = pc.usable(node, now, cur, curOK)
 		pc.mu.Unlock()
-		ev := log.Warn().Err(err).Str("peer", node)
+		ev := log.Warn().Err(err).Str("peer", node).Int("failures", f.n).Dur("next_try_in", f.backoff())
 		if ok {
 			ev.Time("keeping_probe_from", time.Unix(e.At, 0)).Msg("pool probe failed; keeping the older probe")
 			return *e, true
@@ -264,34 +368,78 @@ func (pc *probeCache) ensure(node string, now time.Time, cur poolHW, curOK bool,
 		res.HW = cur
 	}
 	pc.entries[node] = &res
-	b, merr := json.Marshal(pc.entries)
+	pc.prune(now)
 	pc.mu.Unlock()
-	if merr != nil {
-		log.Warn().Err(merr).Str("path", pc.path).Msg("could not encode pool probe cache")
-	} else if werr := writeFileAtomic(pc.path, b); werr != nil {
-		log.Warn().Err(werr).Str("path", pc.path).Msg("could not save pool probe cache")
+	pc.save()
+	ev := log.Info()
+	if res.Busy > poolProbeBusyPct {
+		ev = log.Warn().Dur("refresh_in", poolProbeRetry)
 	}
-	log.Info().Str("peer", node).Float64("usable_cores", res.UsableCores).Float64("ops_per_sec", res.Ops).
-		Float64("rtt_s", res.RTTSec).Float64("link_bytes_per_sec", res.LinkBps).Msg("pool probe")
+	ev.Str("peer", node).Float64("usable_cores", res.UsableCores).Float64("ops_per_sec", res.Ops).
+		Float64("busy_pct", res.Busy).Float64("rtt_s", res.RTTSec).Float64("link_bytes_per_sec", res.LinkBps).Msg("pool probe")
 	return res, true
+}
+
+// ensureAsync is ensure for the plan path, which never waits on a probe
+// (review M5): it returns what is cached at once and, when a probe is due
+// and none is running, starts one in the background for the next plan.
+func (pc *probeCache) ensureAsync(node string, now time.Time, cur poolHW, curOK bool, fetch func() (poolProbe, error)) (poolProbe, bool) {
+	pc.mu.Lock()
+	e, ok, due := pc.state(node, now, cur, curOK)
+	running := pc.inflight[node] != nil
+	var out poolProbe
+	if ok {
+		out = *e
+	}
+	pc.mu.Unlock()
+	if due && !running {
+		log.Debug().Str("peer", node).Bool("have_older", ok).Msg("pool probe started in the background; planning with what is cached")
+		go pc.ensure(node, now, cur, curOK, fetch)
+	}
+	return out, ok
+}
+
+// save writes the cache; encode and write happen in one saveMu section.
+func (pc *probeCache) save() {
+	pc.saveMu.Lock()
+	defer pc.saveMu.Unlock()
+	pc.mu.Lock()
+	b, err := json.Marshal(pc.entries)
+	pc.mu.Unlock()
+	if err != nil {
+		log.Warn().Err(err).Str("path", pc.path).Msg("could not encode pool probe cache")
+		return
+	}
+	write := pc.write
+	if write == nil {
+		write = writeFileAtomic
+	}
+	if err := write(pc.path, b); err != nil {
+		log.Warn().Err(err).Str("path", pc.path).Msg("could not save pool probe cache")
+	}
 }
 
 func (s *Server) poolProbes() *probeCache {
 	return openProbeCache(filepath.Join(userdir.Data(), "poolprobe.json"))
 }
 
-// selfProbe is this node's own calibration (no link part).
-var selfProbeMu sync.Mutex
-
+// selfProbeNow is this node's own calibration (no link part). Busy is the
+// CPU this machine was using before it started, from the heartbeat's
+// windowed reading: a probe taken under load reads low and is refreshed
+// soon (review M4).
 func (s *Server) selfProbeNow() (poolProbe, error) {
+	busy := heartbeat.CPUPercent()
 	usable := probeUsableCores("/sys/fs/cgroup", cgroups.Self(), runtime.NumCPU())
 	ops, per := calibrate(usable)
 	s.selfMu.RLock()
 	hw, _ := capsHW(s.selfCaps)
 	s.selfMu.RUnlock()
 	return poolProbe{Version: poolProbeVersion, Node: s.nodeID, UsableCores: usable, HostCores: runtime.NumCPU(),
-		Ops: ops, OpsPerCore: per, HW: hw}, nil
+		Ops: ops, OpsPerCore: per, HW: hw, Busy: busy}, nil
 }
+
+// selfProbeMu serialises this node's own calibrations.
+var selfProbeMu sync.Mutex
 
 var (
 	peerProbeMu   sync.Mutex
@@ -340,61 +488,86 @@ func (s *Server) handlePoolProbeBlob(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// fetchPeerProbe asks the peer at addr for its calibration, then times
-// three empty round trips (best = RTT) and one poolProbeLinkBytes transfer.
+// probeGet starts one GET of path on addr under its own timeout; the
+// caller reads and closes the body, then calls cancel.
+func probeGet(addr, path string, timeout time.Duration) (*http.Response, context.CancelFunc, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+path, nil)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		cancel()
+		return nil, nil, fmt.Errorf("%s answered %s", path, resp.Status)
+	}
+	return resp, cancel, nil
+}
+
+// fetchPeerProbe asks the peer at addr for its calibration (the part a
+// plan needs; an error fails the probe), then measures the link: three
+// empty round trips (best = RTT) and one transfer of up to
+// poolProbeLinkBytes under its own deadline, the bandwidth taken from what
+// arrived by then. A link too slow for the transfer, or one that drops it,
+// leaves RTTSec or LinkBps zero (logged) and the probe still succeeds
+// (review M6): before, one 5 s deadline covered all of it, so a link under
+// about 3.6 Mbit/s never got a probe and paid 2 MB every 10 minutes.
 func fetchPeerProbe(addr string) (poolProbe, error) {
 	var p poolProbe
-	ctx, cancel := context.WithTimeout(context.Background(), poolProbeTimeout)
-	defer cancel()
-	client := &http.Client{}
-	get := func(path string) ([]byte, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+path, nil)
-		if err != nil {
-			return nil, err
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		b, err := io.ReadAll(io.LimitReader(resp.Body, poolProbeBlobMax+1))
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("%s answered %s", path, resp.Status)
-		}
-		return b, nil
-	}
-	b, err := get("/v1/pool/probe")
+	resp, cancel, err := probeGet(addr, "/v1/pool/probe", poolProbeTimeout)
 	if err != nil {
 		return p, err
 	}
-	if err := json.Unmarshal(b, &p); err != nil {
+	err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&p)
+	resp.Body.Close()
+	cancel()
+	if err != nil {
 		return p, fmt.Errorf("probe answer unreadable: %w", err)
 	}
 	rtt := math.Inf(1)
 	for i := 0; i < 3; i++ {
 		t0 := time.Now()
-		if _, err := get("/v1/pool/probe/blob?bytes=0"); err != nil {
-			return p, fmt.Errorf("link probe: %w", err)
+		resp, cancel, err := probeGet(addr, "/v1/pool/probe/blob?bytes=0", pingTimeout)
+		if err == nil {
+			_, err = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			cancel()
+		}
+		if err != nil {
+			log.Info().Err(err).Str("peer", p.Node).Str("at", addr).Msg("pool probe: link RTT not measured; capacity kept")
+			return p, nil
 		}
 		rtt = math.Min(rtt, time.Since(t0).Seconds())
 	}
-	t0 := time.Now()
-	blob, err := get("/v1/pool/probe/blob?bytes=" + strconv.Itoa(poolProbeLinkBytes))
-	if err != nil {
-		return p, fmt.Errorf("link probe: %w", err)
-	}
 	p.RTTSec = rtt
-	p.LinkBps = float64(len(blob)) / math.Max(time.Since(t0).Seconds()-rtt, 1e-3)
+	t0 := time.Now()
+	resp, cancel, err = probeGet(addr, "/v1/pool/probe/blob?bytes="+strconv.Itoa(poolProbeLinkBytes), poolProbeLinkTimeout)
+	if err != nil {
+		log.Info().Err(err).Str("peer", p.Node).Str("at", addr).Msg("pool probe: link transfer failed; bandwidth unknown, capacity kept")
+		return p, nil
+	}
+	n, rerr := io.Copy(io.Discard, io.LimitReader(resp.Body, poolProbeBlobMax))
+	resp.Body.Close()
+	cancel()
+	if n >= poolProbeLinkMin {
+		p.LinkBps = float64(n) / math.Max(time.Since(t0).Seconds()-rtt, 1e-3)
+	}
+	if rerr != nil {
+		log.Info().Err(rerr).Str("peer", p.Node).Int64("bytes", n).Float64("link_bytes_per_sec", p.LinkBps).
+			Msg("pool probe: link transfer cut at its deadline; bandwidth from what arrived")
+	}
 	return p, nil
 }
 
-// ensureProbe probes node (at addr; "" = this node) if needed, waiting at
-// most wait for the answer; past that the probe goes on in the background
-// and the cached probe, if any, is returned.
-func (s *Server) ensureProbe(node, addr string, wait time.Duration) (poolProbe, bool) {
+// probeAsync is node's probe as the plan may use it now (addr "" = this
+// node): never waits; a due probe runs in the background.
+func (s *Server) probeAsync(node, addr string) (poolProbe, bool) {
 	pc := s.poolProbes()
 	cur, curOK := s.poolHWOf(node)
 	fetch := func() (poolProbe, error) { return fetchPeerProbe(addr) }
@@ -405,81 +578,86 @@ func (s *Server) ensureProbe(node, addr string, wait time.Duration) (poolProbe, 
 			return s.selfProbeNow()
 		}
 	}
-	type res struct {
-		p  poolProbe
-		ok bool
-	}
-	done := make(chan res, 1)
-	go func() {
-		p, ok := pc.ensure(node, time.Now(), cur, curOK, fetch)
-		done <- res{p, ok}
-	}()
-	select {
-	case r := <-done:
-		return r.p, r.ok
-	case <-time.After(wait):
-		log.Info().Str("peer", node).Dur("waited", wait).Msg("pool probe still running; planning with what is cached")
-		return pc.cached(node, time.Now(), cur, curOK)
-	}
+	return pc.ensureAsync(node, time.Now(), cur, curOK, fetch)
 }
 
 // poolProbeCap is machine's probed capacity (loops/s), for cold priors.
 func (s *Server) poolProbeCap(machine string) (float64, bool) {
 	cur, curOK := s.poolHWOf(machine)
 	p, ok := s.poolProbes().cached(machine, time.Now(), cur, curOK)
-	return p.Ops, ok && p.Ops > 0
+	return p.Ops, ok && finitePos(p.Ops)
 }
 
 // poolProbeRatio is the plan's prior for a peer nothing has measured: its
 // probed capacity over this node's, and a fixed cost of the dispatch floor
-// plus the probed round trip.
+// plus the probed round trip. It never waits (review M5): with no probe
+// cached yet it starts one and the plan uses the core-count prior. A peer
+// known only by its address is not probed: a probe is keyed by node id.
 func (s *Server) poolProbeRatio(peer, key string) (ratio, setup float64, ok bool) {
-	self, okS := s.ensureProbe(s.nodeID, "", poolProbePlanWait)
-	p, okP := s.ensureProbe(key, peer, poolProbePlanWait)
-	if !okS || !okP || self.Ops <= 0 || p.Ops <= 0 {
+	if !isNodeKey(key) {
 		return 0, 0, false
 	}
-	return p.Ops / self.Ops, poolStatsOverhead + p.RTTSec, true
+	self, okS := s.probeAsync(s.nodeID, "")
+	p, okP := s.probeAsync(key, peer)
+	if !okS || !okP {
+		return 0, 0, false
+	}
+	r, ok := probeRatio(self, p)
+	if !ok {
+		return 0, 0, false
+	}
+	return r, poolStatsOverhead + p.RTTSec, true
 }
 
 // handlePoolHistory serves this node's own pool measurements (A2) to a
 // trusted peer; the auth middleware in front of every route is the trust.
+// now is this node's clock, so the receiver can correct for skew.
 func (s *Server) handlePoolHistory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version": poolProbeVersion,
 		"node":    s.nodeID,
+		"now":     time.Now().Unix(),
 		"entries": s.poolStats().sharedSummary(time.Now(), poolSharedMaxSend),
 	})
 }
 
+// historySkew is the sender's clock minus this one's, from the sender's
+// now and the middle of the request; under 2 s (the timestamps' one-second
+// resolution plus the trip) it is taken as none, and an answer without now
+// gives none.
+func historySkew(senderNow int64, start, end time.Time) time.Duration {
+	if senderNow <= 0 {
+		return 0
+	}
+	mid := start.Add(end.Sub(start) / 2)
+	skew := time.Unix(senderNow, 0).Sub(mid)
+	if skew > -2*time.Second && skew < 2*time.Second {
+		return 0
+	}
+	return skew.Truncate(time.Second)
+}
+
 // pullPoolHistory fetches one peer's summary and merges it as priors.
 func (s *Server) pullPoolHistory(node, addr string) {
-	ctx, cancel := context.WithTimeout(context.Background(), poolProbeTimeout)
+	start := time.Now()
+	resp, cancel, err := probeGet(addr, "/v1/pool/history", poolProbeTimeout)
+	if err != nil {
+		log.Warn().Err(err).Str("peer", node).Msg("pool history: peer unreachable or refused (older build?); keeping what we have")
+		return
+	}
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/v1/pool/history", nil)
-	if err != nil {
-		log.Warn().Err(err).Str("peer", node).Msg("pool history: bad request")
-		return
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		log.Warn().Err(err).Str("peer", node).Msg("pool history: peer unreachable; keeping what we have")
-		return
-	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		log.Warn().Str("peer", node).Str("status", resp.Status).Msg("pool history: peer refused (older build?); keeping what we have")
-		return
-	}
 	var body struct {
 		Version int               `json:"version"`
 		Node    string            `json:"node"`
+		Now     int64             `json:"now"`
 		Entries []poolSharedEntry `json:"entries"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, poolSharedMaxBody)).Decode(&body); err != nil {
 		log.Warn().Err(err).Str("peer", node).Msg("pool history: answer unreadable")
 		return
 	}
+	end := time.Now()
 	if body.Version != poolProbeVersion {
 		log.Warn().Str("peer", node).Int("version", body.Version).Int("want", poolProbeVersion).Msg("pool history: other wire version; ignored")
 		return
@@ -487,7 +665,11 @@ func (s *Server) pullPoolHistory(node, addr string) {
 	if len(body.Entries) > poolSharedMaxSend {
 		body.Entries = body.Entries[:poolSharedMaxSend]
 	}
-	kept := s.poolStats().mergeShared(node, body.Entries, time.Now())
+	skew := historySkew(body.Now, start, end)
+	if skew < -time.Minute || skew > time.Minute {
+		log.Info().Str("peer", node).Dur("clock_skew", skew).Msg("pool history: peer clock differs; correcting its timestamps")
+	}
+	kept := s.poolStats().mergeShared(node, body.Entries, skew, end)
 	log.Debug().Str("peer", node).Int("received", len(body.Entries)).Int("kept", kept).Msg("pool history merged")
 }
 
@@ -496,30 +678,42 @@ var (
 	poolLearnPull = map[string]time.Time{} // self node + peer node -> last pull
 )
 
+// pullDue reports whether the history pull keyed k is due at now, and marks
+// it pulled when it is. Pull times older than two pull periods are
+// forgotten (their pull is due anyway), so the map holds current peers only
+// (review L1).
+func pullDue(k string, now time.Time) bool {
+	poolLearnMu.Lock()
+	defer poolLearnMu.Unlock()
+	for kk, t := range poolLearnPull {
+		if now.Sub(t) > 2*poolSharedPullEvery {
+			delete(poolLearnPull, kk)
+		}
+	}
+	due := now.Sub(poolLearnPull[k]) >= poolSharedPullEvery
+	if due {
+		poolLearnPull[k] = now
+	}
+	return due
+}
+
 // poolLearnPeers runs after each poll round: it probes peers this node has
-// not probed (or whose probe is stale), probes this node once, and pulls
+// not probed (or whose probe is due), probes this node once, and pulls
 // shared history from each healthy peer every poolSharedPullEvery. All in
 // the background; only when pool spill is on.
 func (s *Server) poolLearnPeers(healths map[string]*PeerHealth) {
 	if s.pool == nil || s.pool.coresFn == nil {
 		return
 	}
-	go s.ensureProbe(s.nodeID, "", poolProbeTimeout)
+	s.probeAsync(s.nodeID, "")
 	now := time.Now()
 	for _, ph := range healths {
 		if ph == nil || ph.Status != "healthy" || ph.NodeID == "" || ph.Host == "" || ph.Port == 0 || !ph.takesPoolWork() {
 			continue
 		}
-		node, addr := ph.NodeID, fmt.Sprintf("%s:%d", ph.Host, ph.Port)
-		go s.ensureProbe(node, addr, poolProbeTimeout)
-		k := s.nodeID + "\x00" + node
-		poolLearnMu.Lock()
-		due := now.Sub(poolLearnPull[k]) >= poolSharedPullEvery
-		if due {
-			poolLearnPull[k] = now
-		}
-		poolLearnMu.Unlock()
-		if due {
+		node, addr := ph.NodeID, peerAddr(ph.Host, ph.Port)
+		s.probeAsync(node, addr)
+		if pullDue(s.nodeID+"\x00"+node, now) {
 			go s.pullPoolHistory(node, addr)
 		}
 	}

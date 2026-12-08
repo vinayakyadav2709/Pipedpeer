@@ -105,8 +105,11 @@ func (s *Server) broadcastClosure(storePath string) []string {
 		// discovery listens for a fixed second, only when none of them
 		// answers. Running the full cycle here cost every first run after
 		// a restart that second (docs/benchmarks/run-overhead.md).
-		if s.pollKnownNodes() == 0 {
-			s.pollAllNodes()
+		// The full cycle reuses the known peers' answers: a peer that did
+		// not answer is not asked again (it cost another health timeout,
+		// review M10); only discovery and newly found addresses are new.
+		if n, tried := s.pollKnown(); n == 0 {
+			s.pollCycle(tried)
 		}
 		targets, known = s.healthyPeers()
 	}

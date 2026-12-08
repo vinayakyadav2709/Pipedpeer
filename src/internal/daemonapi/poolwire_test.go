@@ -27,6 +27,7 @@ func resetLinks(t *testing.T) {
 	links.Lock()
 	links.m = map[string]*peerLink{}
 	links.byAddr = map[string]string{}
+	links.pruned = time.Time{}
 	links.Unlock()
 }
 
@@ -172,7 +173,7 @@ func TestLinkSpeedEWMA(t *testing.T) {
 		t.Fatal("speed known before any transfer")
 	}
 	observeLink("p", 100, time.Millisecond) // latency-bound, ignored
-	if _, ok := clusterLinkSpeed(); ok {
+	if _, ok := linkStatsFields(nil)["link_bytes_per_sec"]; ok {
 		t.Fatal("a tiny transfer counted as a link sample")
 	}
 	observeLink("p", 10<<20, time.Second)
@@ -183,7 +184,7 @@ func TestLinkSpeedEWMA(t *testing.T) {
 		t.Fatalf("speed %v, want %v", b, want)
 	}
 	observeLink("q", 1<<20, time.Second)
-	if sum, _ := clusterLinkSpeed(); sum < b+float64(1<<20)-1 {
+	if sum := float64(linkStatsFields(nil)["link_bytes_per_sec"]); sum < b+float64(1<<20)-1 {
 		t.Fatalf("cluster speed %v is not the sum of peers", sum)
 	}
 }

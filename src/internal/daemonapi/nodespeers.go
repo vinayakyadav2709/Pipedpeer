@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -142,9 +144,10 @@ func (s *Server) StartPeerPoller(interval time.Duration) {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		// The known peers first, so a job submitted in the first second
-		// after a restart finds them; then the full cycle with discovery.
-		s.pollKnownNodes()
-		s.pollAllNodes()
+		// after a restart finds them; then the full cycle with discovery,
+		// which reuses those answers instead of asking each peer again.
+		_, tried := s.pollKnown()
+		s.pollCycle(tried)
 
 		for {
 			select {
@@ -174,7 +177,12 @@ func (s *Server) SetSelfInfo(host string, daemonPort int, caps map[string]string
 //	discover on the LAN → record self → check every peer's paths → gossip → prune.
 //
 // Everything the orchestrator later reads from /v1/nodes is written here.
-func (s *Server) pollAllNodes() {
+func (s *Server) pollAllNodes() { s.pollCycle(nil) }
+
+// pollCycle is pollAllNodes reusing tried: what a poll of the known nodes
+// just answered, per node id, for every node whose paths have not changed
+// since (a discovered new address is still asked).
+func (s *Server) pollCycle(tried map[string]polledNode) {
 	defer s.markFirstPollDone()
 	if s.store == nil {
 		return
@@ -211,7 +219,7 @@ func (s *Server) pollAllNodes() {
 		return
 	}
 
-	finalHealths := s.checkPeers(nodes)
+	finalHealths, _ := s.checkPeers(nodes, tried)
 
 	s.peersMu.Lock()
 	prev := s.peerHealths
@@ -242,13 +250,54 @@ func (s *Server) pollAllNodes() {
 	s.poolLearnPeers(finalHealths)
 }
 
+// polledNode is one node's poll result and the paths it was polled on.
+type polledNode struct {
+	ph    *PeerHealth
+	row   *nodestore.Node
+	paths string
+}
+
+// pathsKey names a node's current paths, to tell whether a poll result
+// still stands.
+func (s *Server) pathsKey(nodeID string) string {
+	paths, err := s.store.Paths(nodeID)
+	if err != nil {
+		return "" // pollOne reads them again and logs
+	}
+	keys := make([]string, 0, len(paths))
+	for _, p := range paths {
+		keys = append(keys, string(p.Kind)+"/"+net.JoinHostPort(p.Host, strconv.Itoa(p.Port)))
+	}
+	slices.Sort(keys)
+	return strings.Join(keys, ",")
+}
+
+// pollShared is pollOne joined with any poll of the same node already
+// running (singleflight), so concurrent cycles ask a peer once; each
+// caller gets its own copy of the result.
+func (s *Server) pollShared(node nodestore.Node) polledNode {
+	v, _, _ := s.pollFlight.Do(node.NodeID, func() (any, error) {
+		paths := s.pathsKey(node.NodeID)
+		ph, row := s.pollOne(node)
+		return polledNode{ph: ph, row: row, paths: paths}, nil
+	})
+	r := v.(polledNode)
+	if r.ph != nil {
+		c := *r.ph
+		r.ph = &c
+	}
+	return r
+}
+
 // checkPeers polls every node but this one concurrently, records the ones
 // that answered as healthy together, and returns every peer's state by
-// address.
-func (s *Server) checkPeers(nodes []nodestore.Node) map[string]*PeerHealth {
+// address and each node's poll by node id. A node in reuse whose paths are
+// unchanged is not asked again.
+func (s *Server) checkPeers(nodes []nodestore.Node, reuse map[string]polledNode) (map[string]*PeerHealth, map[string]polledNode) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	found := make(map[string]*PeerHealth)
+	byNode := make(map[string]polledNode)
 	var healthy []nodestore.Node
 
 	for _, n := range nodes {
@@ -258,14 +307,21 @@ func (s *Server) checkPeers(nodes []nodestore.Node) map[string]*PeerHealth {
 		wg.Add(1)
 		go func(node nodestore.Node) {
 			defer wg.Done()
-			ph, row := s.pollOne(node)
-			if ph == nil {
+			r, ok := reuse[node.NodeID]
+			if ok && r.ph != nil && r.paths == s.pathsKey(node.NodeID) {
+				c := *r.ph
+				r.ph, r.row = &c, nil // already marked healthy by the poll that made it
+			} else {
+				r = s.pollShared(node)
+			}
+			if r.ph == nil {
 				return
 			}
 			mu.Lock()
-			found[net.JoinHostPort(ph.Host, strconv.Itoa(ph.Port))] = ph
-			if row != nil {
-				healthy = append(healthy, *row)
+			found[net.JoinHostPort(r.ph.Host, strconv.Itoa(r.ph.Port))] = r.ph
+			byNode[node.NodeID] = r
+			if r.row != nil {
+				healthy = append(healthy, *r.row)
 			}
 			mu.Unlock()
 		}(n)
@@ -276,7 +332,7 @@ func (s *Server) checkPeers(nodes []nodestore.Node) map[string]*PeerHealth {
 			log.Warn().Err(err).Int("peers", len(healthy)).Msg("could not record healthy peers")
 		}
 	}
-	return found
+	return found, byNode
 }
 
 // pollKnownNodes checks the peers the node store already names, without LAN
@@ -288,15 +344,22 @@ func (s *Server) checkPeers(nodes []nodestore.Node) map[string]*PeerHealth {
 // (docs/benchmarks/run-overhead.md). It never replaces a state the full
 // cycle already wrote: that cycle owns the list.
 func (s *Server) pollKnownNodes() int {
+	n, _ := s.pollKnown()
+	return n
+}
+
+// pollKnown is pollKnownNodes plus each node's poll by node id, for the
+// full cycle that may follow to reuse (review M10).
+func (s *Server) pollKnown() (int, map[string]polledNode) {
 	if s.store == nil {
-		return 0
+		return 0, nil
 	}
 	nodes, err := s.store.ListAll()
 	if err != nil {
 		log.Warn().Err(err).Msg("node store unreadable; finding peers by a full poll instead")
-		return 0
+		return 0, nil
 	}
-	found := s.checkPeers(nodes)
+	found, byNode := s.checkPeers(nodes, nil)
 	answered := 0
 	hostnames := make(map[string]string, len(nodes))
 	for _, n := range nodes {
@@ -318,7 +381,7 @@ func (s *Server) pollKnownNodes() int {
 	next := maps.Clone(s.peerHealths)
 	s.peersMu.Unlock()
 	logPeerChanges(prev, next, hostnames)
-	return answered
+	return answered, byNode
 }
 
 // retryPending polls the forwarders AddPeer could not identify yet.

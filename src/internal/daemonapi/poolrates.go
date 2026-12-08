@@ -6,6 +6,7 @@ import (
 	"log"
 	"math"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ type rateModel struct {
 	mu     sync.Mutex
 	byPeer map[string]*peerObs
 	now    func() time.Time // time.Now; tests move it
+	pruned time.Time        // last sweep of peers whose samples all aged out
 }
 
 // obsWindow is small on purpose. A peer's speed changes when something else
@@ -84,6 +86,7 @@ func (m *rateModel) observe(peer string, items int, d time.Duration) {
 	defer m.mu.Unlock()
 	p := m.byPeer[peer]
 	if p == nil {
+		m.prune()
 		p = &peerObs{}
 		m.byPeer[peer] = p
 	}
@@ -111,6 +114,23 @@ func (m *rateModel) observe(peer string, items int, d time.Duration) {
 				p.ring = append([]obs(nil), p.ring[n-rateShiftN:]...)
 				p.at = append([]time.Time(nil), p.at[n-rateShiftN:]...)
 			}
+		}
+	}
+}
+
+// prune drops peers whose newest sample is past rateObsMaxAge (fit ignores
+// them anyway), at most once per quarter of that age, so a long-lived
+// daemon running many scripts keeps one key per live (peer, function)
+// only (review L1); m.mu held.
+func (m *rateModel) prune() {
+	now := m.clock()
+	if now.Sub(m.pruned) < rateObsMaxAge/4 {
+		return
+	}
+	m.pruned = now
+	for k, p := range m.byPeer {
+		if len(p.at) == 0 || now.Sub(p.at[len(p.at)-1]) > rateObsMaxAge {
+			delete(m.byPeer, k)
 		}
 	}
 }
@@ -349,7 +369,7 @@ func describeShares(shares []schedule.Share) string {
 // value matters less than its ratio to the peers', since only relative speed
 // decides the split.
 func (pm *poolManager) localRate(fn string) float64 {
-	if rate, _, ok := pm.rates.fit(rateKey(localDeviceID, fn)); ok {
+	if rate, _, ok := pm.rates.fit(rateKey(localDeviceID, fn)); ok && finitePos(rate) {
 		return rate
 	}
 	return float64(localCores())
@@ -375,7 +395,14 @@ func (pm *poolManager) devicesFor(peers []string, fn string, includeLocal bool) 
 			Rate: rate, SetupSec: setup + pm.book.backlog(pm.key(p), now), MemBytes: 1 << 62,
 		})
 	}
-	return devs
+	// Last guard before schedule.Compute: no NaN or infinity reaches it.
+	return slices.DeleteFunc(devs, func(d schedule.Device) bool {
+		if finitePos(d.Rate) && finite(d.SetupSec) {
+			return false
+		}
+		log.Printf("[pool] not planning %s: rate %v, setup %v are not finite", d.ID, d.Rate, d.SetupSec)
+		return true
+	})
 }
 
 // peerRate is a peer's items/s and fixed seconds per request for fn: this
@@ -390,20 +417,43 @@ func (pm *poolManager) peerRate(peer, fn string) (rate, setup float64) {
 // daemon's window (then it already reflects the peer's load). The order:
 // this window's fit, the cross-run stats (own, shared, scaled), the join
 // probe's capacity ratio times this node's rate, the core-count guess.
+//
+// Every source is checked for a finite positive rate and a finite setup; a
+// NaN or an infinity from any of them is logged and the next source used,
+// so none reaches schedule.Compute.
 func (pm *poolManager) peerRateSrc(peer, fn string) (rate, setup float64, measured bool) {
 	key := pm.key(peer)
-	if r, o, ok := pm.rates.fit(rateKey(key, fn)); ok {
+	usable := func(src string, r, s float64) bool {
+		if finitePos(r) && finite(s) && s >= 0 {
+			return true
+		}
+		log.Printf("[pool] %s: %s gave rate %v, setup %v; not planning with it", key, src, r, s)
+		return false
+	}
+	if r, o, ok := pm.rates.fit(rateKey(key, fn)); ok && usable("this window's fit", r, o) {
 		return r, o, true
 	}
 	if pm.priorFn != nil && fn != "" {
-		if r, o, ok := pm.priorFn(key, fn); ok && r > 0 {
+		if r, o, ok := pm.priorFn(key, fn); ok && r != 0 && usable("cross-run stats", r, o) {
 			return r, o, false
 		}
 	}
+	var probeR, probeS float64
+	probeOK := false
 	if pm.probeFn != nil {
-		if ratio, s, ok := pm.probeFn(peer, key); ok && ratio > 0 {
-			return pm.localRate(fn) * ratio, s, false
+		if ratio, s, ok := pm.probeFn(peer, key); ok && ratio != 0 && usable("join probe", pm.localRate(fn)*ratio, s) {
+			probeR, probeS, probeOK = pm.localRate(fn)*ratio, s, true
 		}
+	}
+	if probeOK {
+		// An own rate too old for the stats' prior still says more than
+		// the probe alone: blend it in by its age weight (review M9).
+		if pm.staleFn != nil && fn != "" {
+			if r, o, w, ok := pm.staleFn(key, fn); ok && usable("aged own rate", r, o) && w > 0 && w <= 1 {
+				return w*r + (1-w)*probeR, w*o + (1-w)*probeS, false
+			}
+		}
+		return probeR, probeS, false
 	}
 	r, s := coresPrior(pm.peerCores(peer), pm.localRate(fn))
 	return r, s, false

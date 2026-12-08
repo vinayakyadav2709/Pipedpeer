@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
 	"github.com/pipedpeer/pipedpeer/internal/nixstore"
 	"net"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"os/exec"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -236,6 +236,7 @@ type poolManager struct {
 	probeFn func(peer, key string) (ratio, setupSec float64, ok bool)
 	// loadFn is a peer's latest heartbeat CPU percent and when it was read.
 	loadFn   func(peer string) (cpuPercent float64, at time.Time, ok bool)
+	staleFn  func(node, fn string) (r, o, w float64, ok bool)
 	bindOnce sync.Once
 
 	// book is what every node holds right now: the per-node depth gate and
@@ -304,6 +305,7 @@ func (s *Server) bindPool() {
 		s.pool.selfID = s.nodeID
 		s.pool.priorFn = s.poolPrior
 		s.pool.observeFn = s.poolObserve
+		s.pool.staleFn = s.poolStale
 		if s.pool.coresFn != nil { // spill on: peers are planned
 			s.pool.probeFn = s.poolProbeRatio
 		}
@@ -311,7 +313,7 @@ func (s *Server) bindPool() {
 			s.peersMu.RLock()
 			defer s.peersMu.RUnlock()
 			for addr, ph := range s.peerHealths {
-				if (addr == peer || fmt.Sprintf("%s:%d", ph.Host, ph.Port) == peer) && !ph.LoadAt.IsZero() {
+				if (addr == peer || peerAddr(ph.Host, ph.Port) == peer) && !ph.LoadAt.IsZero() {
 					return ph.CPUPercent, ph.LoadAt, true
 				}
 			}
@@ -321,7 +323,7 @@ func (s *Server) bindPool() {
 			s.peersMu.RLock()
 			defer s.peersMu.RUnlock()
 			for addr, ph := range s.peerHealths {
-				if addr == peer || fmt.Sprintf("%s:%d", ph.Host, ph.Port) == peer {
+				if addr == peer || peerAddr(ph.Host, ph.Port) == peer {
 					return ph.NodeID
 				}
 			}
@@ -329,6 +331,10 @@ func (s *Server) bindPool() {
 		}
 	})
 }
+
+// peerAddr is a peer's host:port as pool requests dial it; an IPv6 host is
+// bracketed (review L2).
+func peerAddr(host string, port int) string { return net.JoinHostPort(host, strconv.Itoa(port)) }
 
 // selfMachine is this daemon's machine key; a variable so tests can move it.
 var selfMachine = heartbeat.Machine

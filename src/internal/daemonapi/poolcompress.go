@@ -133,20 +133,3 @@ func linkSpeed(peerKey string) (bytesPerSec float64, ok bool) {
 	bw, _ := linkView{BW: mean, BWDev: dev, HaveBW: true}.pessimistic(linkK())
 	return bw, true
 }
-
-// clusterLinkSpeed is the sum of every per-peer mean speed: the aggregate the
-// shim's cost models expect (numpy_ops divides it per peer). It is the
-// link_bytes_per_sec field of /v1/pool/stats; ok=false omits it and the shim
-// falls back to a small probe.
-func clusterLinkSpeed() (bytesPerSec float64, ok bool) {
-	links.Lock()
-	defer links.Unlock()
-	now := linkNow()
-	for _, l := range links.m {
-		if mean, _, known := l.bw.estimate(now); known {
-			bytesPerSec += mean
-			ok = true
-		}
-	}
-	return bytesPerSec, ok
-}

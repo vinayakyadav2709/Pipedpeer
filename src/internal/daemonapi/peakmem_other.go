@@ -13,6 +13,10 @@ func processPSS(*process.Process) (int64, error) {
 	return 0, errors.New("PSS is read from /proc, which only Linux has")
 }
 
+// treeOf is the job's process tree for one memory sample (gopsutil walks
+// it whole each time here; prev is unused).
+func treeOf(rootPID int32, prev map[int32]bool) []int32 { return descendants(rootPID) }
+
 // descendants is rootPID and every process below it, from gopsutil (no /proc
 // here). A process that exits mid-walk is left out.
 func descendants(rootPID int32) []int32 {

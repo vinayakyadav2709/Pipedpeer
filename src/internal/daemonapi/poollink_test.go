@@ -149,7 +149,7 @@ func TestLinkSlowThenIdleIsForgotten(t *testing.T) {
 	if v := linkEstimate("p", ""); v.HaveBW {
 		t.Fatalf("a 2-day-old slow link still shapes decisions: %+v", v)
 	}
-	if _, ok := clusterLinkSpeed(); ok {
+	if _, ok := linkStatsFields(nil)["link_bytes_per_sec"]; ok {
 		t.Fatal("cluster speed reported from samples past max age")
 	}
 }
@@ -189,7 +189,7 @@ func TestLinkSmallTransfersOnly(t *testing.T) {
 	})
 	t.Cleanup(func() { setLinkRTTHook(nil) })
 	observeLink("p", 100, time.Millisecond)
-	f := linkStatsFields()
+	f := linkStatsFields(nil)
 	if _, ok := f["link_bytes_per_sec"]; ok {
 		t.Fatalf("small transfer counted as bandwidth: %v", f)
 	}
@@ -203,7 +203,7 @@ func TestLinkPingFallbackLoggedOnce(t *testing.T) {
 	noRTTHook(t)
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/health" {
+		if r.URL.Path == "/v1/pool/probe/blob" { // the ping route (FIX-2 L9)
 			hits.Add(1)
 		}
 		w.WriteHeader(http.StatusOK)
@@ -342,7 +342,7 @@ func TestLinkStatsFieldsSumAndMedian(t *testing.T) {
 	noRTTHook(t)
 	transfer("p", 10*mbit)
 	transfer("q", 20*mbit)
-	f := linkStatsFields()
+	f := linkStatsFields(nil)
 	if !near(float64(f["link_bytes_per_sec"]), 30*mbit, 0.01) {
 		t.Fatalf("cluster bandwidth is not the sum of peers: %v", f)
 	}

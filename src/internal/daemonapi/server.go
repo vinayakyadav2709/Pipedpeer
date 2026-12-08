@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/pipedpeer/pipedpeer/internal/heartbeat"
 	"github.com/pipedpeer/pipedpeer/internal/narpack"
@@ -142,6 +143,9 @@ type Server struct {
 	// Peer health cache (populated by background poller)
 	peersMu     sync.RWMutex
 	peerHealths map[string]*PeerHealth // key: "host:port"
+	// pollFlight joins concurrent polls of one node (the poller and a cold
+	// upload both asking a dead peer, review M10).
+	pollFlight singleflight.Group
 
 	// What daemons sharing this machine have reserved, and when that was
 	// last asked. Guarded separately from peerHealths because it is read on

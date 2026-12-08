@@ -21,8 +21,9 @@ type peakMemTracker struct {
 	mu     sync.Mutex
 	peakKB int64
 	stopCh chan struct{}
-	warned bool   // PSS fallback already logged for this job
-	cgDir  string // the job's cgroup directory; empty = walk /proc
+	warned bool           // PSS fallback already logged for this job
+	cgDir  string         // the job's cgroup directory; empty = walk /proc
+	prev   map[int32]bool // the processes the last walk found (treeOf)
 }
 
 // cgroupAnonKernel is anon + kernel_stack + slab from a cgroup v2 memory.stat,
@@ -118,7 +119,12 @@ func (t *peakMemTracker) peak() int64 {
 // smaps_rollup can't be read falls back to its RSS, logged once per job.
 func (t *peakMemTracker) treeMem(rootPID int32) int64 {
 	var total int64
-	for _, pid := range descendants(rootPID) {
+	pids := treeOf(rootPID, t.prev)
+	t.prev = make(map[int32]bool, len(pids))
+	for _, pid := range pids {
+		t.prev[pid] = true
+	}
+	for _, pid := range pids {
 		p, err := process.NewProcess(pid)
 		if err != nil {
 			continue // exited between the walk and the read

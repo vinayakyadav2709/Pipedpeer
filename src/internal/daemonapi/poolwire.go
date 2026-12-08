@@ -195,22 +195,54 @@ type peerLink struct {
 	pinging    bool      // a ping round is in flight
 	pingAt     time.Time // when the last ping round started
 	saidNoQUIC bool      // the ping fallback was logged for this peer
+	pingHealth bool      // the peer has no ping route (older build): ping /health
 	sending    int       // pool requests to this peer in flight; no ping meanwhile
+	sends      uint64    // pool requests ever started: a ping that saw it change was overlapped
+	touched    time.Time // last use of this link (linkFor), for pruning
 }
 
 var links = struct {
 	sync.Mutex
 	m      map[string]*peerLink
 	byAddr map[string]string // peer address -> measurement key
+	pruned time.Time         // last sweep (pruneLinks)
 }{m: map[string]*peerLink{}, byAddr: map[string]string{}}
 
+// linkFor is the link to peerKey, created on first use; links held.
 func linkFor(peerKey string) *peerLink {
+	now := linkNow()
 	l := links.m[peerKey]
 	if l == nil {
+		pruneLinks(now)
 		l = &peerLink{held: map[string]time.Time{}}
 		links.m[peerKey] = l
 	}
+	l.touched = now
 	return l
+}
+
+// pruneLinks forgets links unused for longer than linkMaxAge (no sample is
+// left that the estimates would read) with nothing in flight, and the
+// addresses that pointed to them, at most once per quarter of that age: a
+// long-lived daemon otherwise kept one entry per peer key and address ever
+// seen (review L1). A forgotten link's globals are sent in full next time,
+// which is always correct. links held.
+func pruneLinks(now time.Time) {
+	if now.Sub(links.pruned) < linkMaxAge/4 {
+		return
+	}
+	links.pruned = now
+	for k, l := range links.m {
+		if l.sending > 0 || l.pinging || now.Sub(l.touched) <= linkMaxAge {
+			continue
+		}
+		delete(links.m, k)
+	}
+	for a, k := range links.byAddr {
+		if links.m[k] == nil {
+			delete(links.byAddr, a)
+		}
+	}
 }
 
 // encodePeerBody prepares a frames body for the link to one peer: it drops a

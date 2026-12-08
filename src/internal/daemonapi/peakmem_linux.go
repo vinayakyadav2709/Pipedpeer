@@ -32,6 +32,71 @@ func processPSS(p *process.Process) (int64, error) {
 // descendants is rootPID and every process below it, read from /proc.
 func descendants(rootPID int32) []int32 { return descendantsIn("/proc", rootPID) }
 
+// treeOf is the job's process tree for one memory sample, keeping what the
+// previous sample saw where it is still in the tree.
+func treeOf(rootPID int32, prev map[int32]bool) []int32 {
+	return descendantsSticky("/proc", rootPID, prev)
+}
+
+// descendantsSticky is descendantsIn plus every process of the previous
+// sample that still exists with its parent in the tree now, and what lies
+// below it. proc(5) calls a children file reliable only while the children
+// are stopped or frozen, so a forking job could lose a subtree for one
+// sample and undercount its peak (review L8). A pid reused by an unrelated
+// process has another parent and is not taken.
+func descendantsSticky(procDir string, rootPID int32, prev map[int32]bool) []int32 {
+	out := descendantsIn(procDir, rootPID)
+	in := make(map[int32]bool, len(out))
+	for _, p := range out {
+		in[p] = true
+	}
+	for changed := len(prev) > 0; changed; {
+		changed = false
+		for p := range prev {
+			if in[p] {
+				continue
+			}
+			if ppid, ok := ppidOf(procDir, p); ok && in[ppid] {
+				for _, c := range descendantsIn(procDir, p) {
+					if !in[c] {
+						in[c] = true
+						out = append(out, c)
+					}
+				}
+				changed = true
+			}
+		}
+	}
+	return out
+}
+
+// ppidOf is pid's parent from its stat file; ok=false once it has exited.
+func ppidOf(procDir string, pid int32) (int32, bool) {
+	b, err := os.ReadFile(filepath.Join(procDir, strconv.Itoa(int(pid)), "stat"))
+	if err != nil {
+		return 0, false
+	}
+	return statPPID(b)
+}
+
+// statPPID parses "pid (comm) state ppid ...": comm may hold spaces and
+// parentheses.
+func statPPID(b []byte) (int32, bool) {
+	i := bytes.LastIndexByte(b, ')')
+	if i < 0 {
+		return 0, false
+	}
+	f := strings.Fields(string(b[i+1:]))
+	if len(f) < 2 {
+		return 0, false
+	}
+	ppid, err := strconv.ParseInt(f[1], 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	return int32(ppid), true
+}
+
 // noChildFiles is logged once: this kernel has no
 // /proc/<pid>/task/<tid>/children, so each sample scans /proc instead.
 var noChildFiles sync.Once
@@ -117,17 +182,8 @@ func parentMap(procDir string) map[int32][]int32 {
 		if err != nil {
 			continue // exited during the pass
 		}
-		// "pid (comm) state ppid ...": comm may hold spaces and parentheses.
-		i := bytes.LastIndexByte(b, ')')
-		if i < 0 {
-			continue
-		}
-		f := strings.Fields(string(b[i+1:]))
-		if len(f) < 2 {
-			continue
-		}
-		if ppid, err := strconv.ParseInt(f[1], 10, 32); err == nil {
-			m[int32(ppid)] = append(m[int32(ppid)], int32(pid))
+		if ppid, ok := statPPID(b); ok {
+			m[ppid] = append(m[ppid], int32(pid))
 		}
 	}
 	return m

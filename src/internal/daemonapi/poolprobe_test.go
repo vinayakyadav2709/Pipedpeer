@@ -221,7 +221,7 @@ func TestFeatA_SharedHistoryIsAPrior(t *testing.T) {
 	if _, _, ok := a.prior("C", "f", featT0.Add(time.Minute), hw); ok {
 		t.Fatal("A has a prior before any exchange")
 	}
-	a.mergeShared("B", sum, featT0.Add(time.Minute))
+	a.mergeShared("B", sum, 0, featT0.Add(time.Minute))
 	r, _, ok := a.prior("C", "f", featT0.Add(2*time.Minute), hw)
 	if !ok || math.Abs(r-70) > 1 {
 		t.Fatalf("A's prior for (C,f) = %v,%v; want B's 70", r, ok)
@@ -240,12 +240,12 @@ func TestFeatA_SharedNeverOverridesLocal(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		a.observe("C", "f", 100, 1, 1, featT0.Add(time.Duration(i)*time.Second), hw)
 	}
-	a.mergeShared("B", []poolSharedEntry{featShared("C", 10, featT0.Add(time.Minute))}, featT0.Add(time.Minute)) // newer
+	a.mergeShared("B", []poolSharedEntry{featShared("C", 10, featT0.Add(time.Minute))}, 0, featT0.Add(time.Minute)) // newer
 	r, _, _ := a.prior("C", "f", featT0.Add(2*time.Minute), hw)
 	if math.Abs(r-100) > 1 {
 		t.Fatalf("newer shared entry overrode local data: %v", r)
 	}
-	a.mergeShared("B", []poolSharedEntry{featShared("C", 10, featT0.Add(-time.Hour))}, featT0.Add(time.Minute)) // older
+	a.mergeShared("B", []poolSharedEntry{featShared("C", 10, featT0.Add(-time.Hour))}, 0, featT0.Add(time.Minute)) // older
 	r, _, _ = a.prior("C", "f", featT0.Add(2*time.Minute), hw)
 	if math.Abs(r-100) > 1 {
 		t.Fatalf("older shared entry changed local data: %v", r)
@@ -259,22 +259,22 @@ func TestFeatA_SharedNewestWinsAndAges(t *testing.T) {
 	hw := featHW()
 	a := newTestPoolStats(t, filepath.Join(t.TempDir(), "poolstats.json"))
 	now := featT0
-	a.mergeShared("B", []poolSharedEntry{featShared("C", 50, now.Add(-time.Hour))}, now)
-	a.mergeShared("D", []poolSharedEntry{featShared("C", 90, now.Add(-2*time.Hour))}, now) // older: ignored
+	a.mergeShared("B", []poolSharedEntry{featShared("C", 50, now.Add(-time.Hour))}, 0, now)
+	a.mergeShared("D", []poolSharedEntry{featShared("C", 90, now.Add(-2*time.Hour))}, 0, now) // older: ignored
 	if r, _, _ := a.prior("C", "f", now, hw); math.Abs(r-50) > 1 {
 		t.Fatalf("older shared entry won: %v", r)
 	}
-	a.mergeShared("D", []poolSharedEntry{featShared("C", 80, now.Add(-time.Minute))}, now) // newer: wins
+	a.mergeShared("D", []poolSharedEntry{featShared("C", 80, now.Add(-time.Minute))}, 0, now) // newer: wins
 	if r, _, _ := a.prior("C", "f", now, hw); math.Abs(r-80) > 1 {
 		t.Fatalf("newer shared entry ignored: %v", r)
 	}
 	a2 := newTestPoolStats(t, filepath.Join(t.TempDir(), "poolstats.json"))
-	a2.mergeShared("B", []poolSharedEntry{featShared("C", 50, now.Add(-4*24*time.Hour))}, now)
+	a2.mergeShared("B", []poolSharedEntry{featShared("C", 50, now.Add(-4*24*time.Hour))}, 0, now)
 	if _, _, ok := a2.prior("C", "f", now, hw); ok {
 		t.Fatal("shared entry past its max age used")
 	}
 	a3 := newTestPoolStats(t, filepath.Join(t.TempDir(), "poolstats.json"))
-	a3.mergeShared("B", []poolSharedEntry{featShared("C", 50, now.Add(48*time.Hour))}, now)
+	a3.mergeShared("B", []poolSharedEntry{featShared("C", 50, now.Add(48*time.Hour))}, 0, now)
 	got := a3.shared[poolStatKey("C", "f")]
 	if got == nil || got.TLast > now.Unix() {
 		t.Fatalf("future timestamp not clamped: %+v", got)

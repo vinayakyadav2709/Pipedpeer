@@ -38,7 +38,7 @@ func (s *Server) handlePoolStats(w http.ResponseWriter, r *http.Request) {
 	for k, v := range s.pool.stats.snapshot() {
 		out[k] = v
 	}
-	for k, v := range linkStatsFields() {
+	for k, v := range linkStatsFields(s.poolLinkFilter()) {
 		out[k] = v
 	}
 	if store := r.URL.Query().Get("store"); store != "" {
@@ -47,6 +47,26 @@ func (s *Server) handlePoolStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// poolLinkFilter selects the measured links that lead to a healthy peer
+// now (by node id or address), from one snapshot of the peer list: the link
+// totals of /v1/pool/stats count the current pool only.
+func (s *Server) poolLinkFilter() func(key, addr string) bool {
+	ids, addrs := map[string]bool{}, map[string]bool{}
+	s.peersMu.RLock()
+	for a, ph := range s.peerHealths {
+		if ph == nil || ph.Status != "healthy" {
+			continue
+		}
+		addrs[a] = true
+		addrs[peerAddr(ph.Host, ph.Port)] = true
+		if ph.NodeID != "" {
+			ids[ph.NodeID] = true
+		}
+	}
+	s.peersMu.RUnlock()
+	return func(key, addr string) bool { return ids[key] || addrs[key] || (addr != "" && addrs[addr]) }
 }
 
 // maxPoolBody bounds a single /v1/pool/map request. The body is read whole
