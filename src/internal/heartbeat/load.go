@@ -75,8 +75,10 @@ func CollectLoad(activeJobs int, reservedMemBytes int64) registry.LoadInfo {
 const cpuWindowMin = 2 * time.Second
 
 // cpuWindow turns cumulative CPU times into a busy percentage over at least
-// min: each read compares against the newest snapshot at least min old
-// (else the oldest kept), whoever read last. Snapshots closer together than
+// min: each read compares against the newest snapshot at least min old,
+// whoever read last. Until a snapshot is that old (a daemon that just
+// started), the last reading stands, since boot on the very first: a
+// window of a few milliseconds says 0 or 100 at random (review r2 L-e). Snapshots closer together than
 // min/8 are not kept, so the window holds a bounded number.
 type cpuWindow struct {
 	mu    sync.Mutex
@@ -102,16 +104,13 @@ func (w *cpuWindow) read(now time.Time, busy, total float64) float64 {
 			break
 		}
 	}
-	if base < 0 && len(w.snaps) > 0 {
-		base = 0
-	}
 	if base >= 0 {
 		b := w.snaps[base]
 		if dt := total - b.total; dt > 0 {
 			w.last = math.Max(0, math.Min(100, 100*(busy-b.busy)/dt))
 		}
 		w.snaps = w.snaps[base:] // older ones are never a base again
-	} else if total > 0 {
+	} else if len(w.snaps) == 0 && total > 0 {
 		w.last = math.Max(0, math.Min(100, 100*busy/total)) // since boot
 	}
 	if n := len(w.snaps); n == 0 || now.Sub(w.snaps[n-1].at) >= w.min/8 {

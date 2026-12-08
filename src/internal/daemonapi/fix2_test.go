@@ -86,8 +86,8 @@ func TestFix2_H1_SpeedIndexSettles(t *testing.T) {
 			sa, sb := st.speed("A", now), st.speed("B", now)
 			st.mu.Unlock()
 			for _, s := range []float64{sa, sb} {
-				if !finitePos(s) || s < 0.1-1e-9 || s > 10+1e-9 {
-					t.Fatalf("speed index S(A)=%v S(B)=%v: want finite, in [0.1, 10]", sa, sb)
+				if !finitePos(s) || s < poolSpeedMin-1e-9 || s > poolSpeedMax+1e-9 {
+					t.Fatalf("speed index S(A)=%v S(B)=%v: want finite, in [%v, %v] (band widened in r2 L-a)", sa, sb, poolSpeedMin, poolSpeedMax)
 				}
 			}
 			want := math.Min(c.gap, 10/0.1)
@@ -346,10 +346,10 @@ func TestFix2_M4_ProbeChecked(t *testing.T) {
 			t.Fatalf("busy probe fetched %d times, want 2", calls)
 		}
 	})
-	t.Run("per-core speed 20x ours is not used (finding)", func(t *testing.T) {
+	t.Run("per-core speed 200x ours is not used (finding; 20x is a real pair since r2 L-b)", func(t *testing.T) {
 		self := fix2Probe("me")
 		p := fix2Probe("C")
-		p.OpsPerCore, p.Ops = 20*self.OpsPerCore, 80*self.OpsPerCore
+		p.OpsPerCore, p.Ops = 200*self.OpsPerCore, 800*self.OpsPerCore
 		if r, ok := probeRatio(self, p); ok {
 			t.Fatalf("implausible probe ratio %v used", r)
 		}
@@ -542,13 +542,16 @@ func TestFix2_M9_StaleRateBlendsWithProbe(t *testing.T) {
 		pm.probeFn = func(string, string) (float64, float64, bool) { return 1, 0.06, probe }
 		return pm
 	}
+	// Since r2 M-d this node's rate is in items/s too (here scaled from the
+	// peer's 30 by the probe ratio 1), so the blend of the aged 30 with the
+	// probe prior is 30, not 30 mixed with a core count.
 	pm := mk(true)
-	want := 0.25*30 + 0.75*pm.localRate("f")
-	if r, _ := pm.peerRate("10.0.0.2:4242", "f"); math.Abs(r-want) > 1e-9 {
-		t.Fatalf("with a probe: rate %v, want blend %v (finding)", r, want)
+	want := 0.25*30 + 0.75*pm.localAnchor([]string{"10.0.0.2:4242"}, "f", false)
+	if r, _ := pm.peerRate("10.0.0.2:4242", "f"); math.Abs(r-want) > 1e-9 || math.Abs(r-30) > 1e-9 {
+		t.Fatalf("with a probe: rate %v, want blend %v = 30 (finding)", r, want)
 	}
 	pm = mk(false)
-	wr, _ := coresPrior(4, pm.localRate("f"))
+	wr, _ := coresPrior(4, pm.localAnchor([]string{"10.0.0.2:4242"}, "f", false))
 	if r, _ := pm.peerRate("10.0.0.2:4242", "f"); math.Abs(r-wr) > 1e-9 {
 		t.Fatalf("without a probe: rate %v, want the cores prior %v (opposite)", r, wr)
 	}

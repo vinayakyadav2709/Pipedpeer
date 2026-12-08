@@ -196,9 +196,13 @@ type peerLink struct {
 	pingAt     time.Time // when the last ping round started
 	saidNoQUIC bool      // the ping fallback was logged for this peer
 	pingHealth bool      // the peer has no ping route (older build): ping /health
-	sending    int       // pool requests to this peer in flight; no ping meanwhile
-	sends      uint64    // pool requests ever started: a ping that saw it change was overlapped
-	touched    time.Time // last use of this link (linkFor), for pruning
+	// pingHealthAt is when that was learned (linkNow); the ping route is
+	// tried again after pingHealthRetry, so an upgraded peer gets it back
+	// (review r2 L-g).
+	pingHealthAt time.Time
+	sending      int       // pool requests to this peer in flight; no ping meanwhile
+	sends        uint64    // pool requests ever started: a ping that saw it change was overlapped
+	touched      time.Time // last use of this link (linkFor), for pruning
 }
 
 var links = struct {

@@ -54,13 +54,18 @@ const (
 	// costs a few attempts a day, not one every 10 minutes for ever.
 	poolProbeRetry    = 10 * time.Minute
 	poolProbeRetryMax = 24 * time.Hour
-	// A probe taken while the peer was busier than this (CPU percent, from
-	// its own windowed reading) reads low: it is used, and refreshed after
-	// poolProbeRetry instead of poolProbeFresh.
+	// A probe taken while the peer was busier than this (CPU percent: the
+	// higher of its windowed reading before the calibration and the share
+	// of the calibration's own time other work took) reads low. It never
+	// replaces an idle probe that read more, it is used only while there is
+	// none, and its refreshes back off like failures (review r2 M-a).
 	poolProbeBusyPct = 50.0
 	// A peer whose one-core speed is more than this factor from this
 	// node's is not believed: the plan falls back to the core-count prior.
-	poolProbeCoreRatioMax = 16.0
+	// A Pi Zero next to a current desktop is about 25x per core and a
+	// container at a small cpu.max reads lower still, so only a ratio no
+	// real pair of machines gives is refused (review r2 L-b).
+	poolProbeCoreRatioMax = 100.0
 	// Link probe: one transfer of up to this size, and the largest a peer
 	// serves. The transfer has its own deadline (poolProbeLinkTimeout);
 	// what arrived by then gives the bandwidth, from poolProbeLinkMin bytes.
@@ -90,7 +95,29 @@ type poolProbe struct {
 	RTTSec      float64 `json:"rtt_s,omitempty"`
 	LinkBps     float64 `json:"link_bytes_per_sec,omitempty"`
 	Busy        float64 `json:"busy_pct,omitempty"` // peer CPU busy when it calibrated
-	At          int64   `json:"at"`
+	// RTTUnknown: the round trip could not be measured this time; RTTSec
+	// is then the last measured one (0 if never), and the probe is
+	// refreshed like a busy one (review r2 L-c).
+	RTTUnknown bool  `json:"rtt_unknown,omitempty"`
+	At         int64 `json:"at"`
+	// The link transfer as it arrived, for the link estimate (feedLink);
+	// not persisted.
+	linkN int64
+	linkD time.Duration
+}
+
+// soft: a probe that reads low (busy) or lacks its round trip; it is used
+// while nothing better is cached and refreshed on the failure back-off.
+func (p *poolProbe) soft() bool { return p.Busy > poolProbeBusyPct || p.RTTUnknown }
+
+// feedLink gives the probe's link transfer to the link estimate the gate
+// and the compression choice read (observeLink), when node itself answered
+// the probe and the transfer completed (review r2 L-d).
+func (p poolProbe) feedLink(node string) {
+	if p.Node != node || !isNodeKey(node) || p.linkN <= 0 || p.linkD <= 0 {
+		return
+	}
+	observeLink(node, p.linkN, p.linkD)
 }
 
 // probeUsableCores is the CPU this process may use: the cpuset count
@@ -130,34 +157,84 @@ func probeSpin(d time.Duration) float64 {
 	return float64(n) / time.Since(start).Seconds()
 }
 
-// calibrate measures one core (best of 3 x 50 ms) and all usable cores
-// together (best of 2 x 150 ms): about 0.45 s of wall time. Best-of keeps a
-// brief co-tenant from setting the number.
+// calibrate is measureCalibration without the busy reading.
 func calibrate(usable float64) (ops, perCore float64) {
+	ops, perCore, _ = measureCalibration(usable)
+	return ops, perCore
+}
+
+// calibrateFn is the calibration selfProbeNow runs; tests replace it.
+var calibrateFn = measureCalibration
+
+// measureCalibration measures one core (best of 3 x 50 ms) and all usable
+// cores together (best of 2 x 150 ms): about 0.45 s of wall time. Best-of
+// keeps a brief co-tenant from setting the number.
+//
+// busy is how much of the all-core rounds other work took (the lower of
+// the two rounds), from the CPU time each calibration thread got against
+// the wall time: a calibration that overlaps a job, including this node's
+// own pool parts started by the same plan, is labelled busy even when the
+// CPU was idle before it began (review r2 M-b). 0 where thread CPU time
+// cannot be read (logged).
+func measureCalibration(usable float64) (ops, perCore, busy float64) {
 	for i := 0; i < 3; i++ {
 		perCore = math.Max(perCore, probeSpin(50*time.Millisecond))
 	}
 	k := max(1, int(math.Ceil(usable)))
+	slots := math.Min(math.Min(float64(k), usable), float64(runtime.GOMAXPROCS(0)))
+	busy = -1
 	for round := 0; round < 2; round++ {
 		var wg sync.WaitGroup
 		var mu sync.Mutex
-		var sum float64
+		var sum, cpu float64
+		cpuOK := true
+		start := time.Now()
 		for i := 0; i < k; i++ {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				runtime.LockOSThread() // thread CPU time is this goroutine's
+				defer runtime.UnlockOSThread()
+				c0, ok0 := threadCPU()
 				r := probeSpin(150 * time.Millisecond)
+				c1, ok1 := threadCPU()
 				mu.Lock()
 				sum += r
+				if ok0 && ok1 {
+					cpu += (c1 - c0).Seconds()
+				} else {
+					cpuOK = false
+				}
 				mu.Unlock()
 			}()
 		}
 		wg.Wait()
 		ops = math.Max(ops, sum)
+		if !cpuOK {
+			continue
+		}
+		if b, ok := contentionBusy(cpu, time.Since(start).Seconds(), slots); ok && (busy < 0 || b < busy) {
+			busy = b
+		}
+	}
+	if busy < 0 {
+		log.Debug().Str("os", runtime.GOOS).Msg("pool probe: thread CPU time unreadable; busy label from the CPU reading before the calibration only")
+		busy = 0
 	}
 	// The quota is enforced per 100 ms period, so a short burst can beat
 	// it; never claim more than one core's speed times the usable cores.
-	return math.Min(ops, perCore*usable), perCore
+	return math.Min(ops, perCore*usable), perCore, busy
+}
+
+// contentionBusy is the share of a calibration's time other work took, in
+// percent: 100 x (1 - CPU seconds the calibration threads got / (wall
+// seconds x slots)), slots being the cores they could use at once.
+// ok=false without a wall time or slots.
+func contentionBusy(cpuSec, wallSec, slots float64) (float64, bool) {
+	if !finitePos(wallSec) || !finitePos(slots) || !finite(cpuSec) || cpuSec < 0 {
+		return 0, false
+	}
+	return 100 * math.Max(0, math.Min(1, 1-cpuSec/(wallSec*slots))), true
 }
 
 // poolProbeLinkTimeout bounds the link transfer; a variable so tests can
@@ -181,7 +258,7 @@ func (f probeFail) backoff() time.Duration {
 
 // freshFor is how long a probe is used before a refresh is due.
 func (p *poolProbe) freshFor() time.Duration {
-	if p.Busy > poolProbeBusyPct {
+	if p.soft() {
 		return poolProbeRetry
 	}
 	return poolProbeFresh
@@ -284,8 +361,14 @@ func (pc *probeCache) usable(node string, now time.Time, cur poolHW, curOK bool)
 // still inside its back-off; pc.mu held.
 func (pc *probeCache) state(node string, now time.Time, cur poolHW, curOK bool) (e *poolProbe, ok, due bool) {
 	e, ok = pc.usable(node, now, cur, curOK)
-	if ok && now.Sub(time.Unix(e.At, 0)) < e.freshFor() {
-		return e, true, false
+	// A probe stamped more than a minute ahead of now was taken before the
+	// local clock stepped back: refreshed, not fresh for the step's length
+	// on top (review r2 L-h). The failure back-off runs on the monotonic
+	// clock (f.at holds time.Now's reading) and needs no such check.
+	if ok {
+		if age := now.Sub(time.Unix(e.At, 0)); age >= -time.Minute && age < e.freshFor() {
+			return e, true, false
+		}
 	}
 	if f, failed := pc.failed[node]; failed && now.Sub(f.at) < f.backoff() {
 		return e, ok, false
@@ -339,6 +422,10 @@ func (pc *probeCache) ensure(node string, now time.Time, cur poolHW, curOK bool,
 	ch := make(chan struct{})
 	pc.inflight[node] = ch
 	pc.mu.Unlock()
+	if ok && e.At > now.Add(time.Minute).Unix() {
+		log.Info().Str("peer", node).Time("stamped", time.Unix(e.At, 0)).
+			Msg("pool probe stamped in the future (local clock stepped back?); probing again")
+	}
 
 	res, err := fetch()
 	if err == nil {
@@ -362,22 +449,54 @@ func (pc *probeCache) ensure(node string, now time.Time, cur poolHW, curOK bool,
 		ev.Msg("pool probe failed; planning with the core-count prior")
 		return poolProbe{}, false
 	}
-	delete(pc.failed, node)
 	res.At = now.Unix()
 	if res.HW.Cores == 0 && curOK {
 		res.HW = cur
 	}
-	pc.entries[node] = &res
+	old, hadOld := pc.usable(node, now, cur, curOK)
+	if hadOld && old.HW.Cores > 0 && res.HW.Cores > 0 && !old.HW.same(res.HW) {
+		hadOld = false // other hardware: the old capacity says nothing now
+	}
+	// An RTT this probe could not measure is the last measured one, still
+	// marked unknown so it is measured again soon.
+	if res.RTTUnknown && hadOld && old.RTTSec > 0 {
+		res.RTTSec = old.RTTSec
+	}
+	// A busy reading never replaces an idle one that read more: the old
+	// capacity stays, the refresh backs off (review r2 M-a).
+	keepOld := res.Busy > poolProbeBusyPct && hadOld && old.Busy <= poolProbeBusyPct && old.Ops >= res.Ops
+	f := pc.failed[node]
+	if res.soft() {
+		f.at, f.n = now, f.n+1
+		pc.failed[node] = f
+	} else {
+		delete(pc.failed, node)
+	}
+	out := res
+	if keepOld {
+		if old.RTTUnknown && !res.RTTUnknown && res.RTTSec > 0 {
+			old.RTTSec, old.LinkBps, old.RTTUnknown = res.RTTSec, res.LinkBps, false
+		}
+		out = *old
+	} else {
+		pc.entries[node] = &res
+	}
 	pc.prune(now)
 	pc.mu.Unlock()
 	pc.save()
 	ev := log.Info()
-	if res.Busy > poolProbeBusyPct {
-		ev = log.Warn().Dur("refresh_in", poolProbeRetry)
+	if res.soft() {
+		ev = log.Warn().Dur("next_try_in", f.backoff()).Bool("rtt_unknown", res.RTTUnknown)
 	}
-	ev.Str("peer", node).Float64("usable_cores", res.UsableCores).Float64("ops_per_sec", res.Ops).
-		Float64("busy_pct", res.Busy).Float64("rtt_s", res.RTTSec).Float64("link_bytes_per_sec", res.LinkBps).Msg("pool probe")
-	return res, true
+	ev = ev.Str("peer", node).Float64("usable_cores", res.UsableCores).Float64("ops_per_sec", res.Ops).
+		Float64("busy_pct", res.Busy).Float64("rtt_s", res.RTTSec).Float64("link_bytes_per_sec", res.LinkBps)
+	if keepOld {
+		ev.Time("keeping_probe_from", time.Unix(old.At, 0)).Float64("kept_ops_per_sec", old.Ops).
+			Msg("pool probe read the peer busy; keeping the older idle probe")
+	} else {
+		ev.Msg("pool probe")
+	}
+	return out, true
 }
 
 // ensureAsync is ensure for the plan path, which never waits on a probe
@@ -424,13 +543,19 @@ func (s *Server) poolProbes() *probeCache {
 }
 
 // selfProbeNow is this node's own calibration (no link part). Busy is the
-// CPU this machine was using before it started, from the heartbeat's
-// windowed reading: a probe taken under load reads low and is refreshed
-// soon (review M4).
+// higher of the CPU this machine was using before it started (the
+// heartbeat's windowed reading) and the share of the calibration's own time
+// other work took: a probe taken under load reads low and is refreshed
+// soon (review M4, r2 M-b). One calibration runs at a time on this machine,
+// whether for itself or for a peer that asked: two at once would halve each
+// other (review r2 L-f).
 func (s *Server) selfProbeNow() (poolProbe, error) {
-	busy := heartbeat.CPUPercent()
+	calibMu.Lock()
+	defer calibMu.Unlock()
+	before := heartbeat.CPUPercent()
 	usable := probeUsableCores("/sys/fs/cgroup", cgroups.Self(), runtime.NumCPU())
-	ops, per := calibrate(usable)
+	ops, per, during := calibrateFn(usable)
+	busy := math.Max(before, during)
 	s.selfMu.RLock()
 	hw, _ := capsHW(s.selfCaps)
 	s.selfMu.RUnlock()
@@ -438,8 +563,8 @@ func (s *Server) selfProbeNow() (poolProbe, error) {
 		Ops: ops, OpsPerCore: per, HW: hw, Busy: busy}, nil
 }
 
-// selfProbeMu serialises this node's own calibrations.
-var selfProbeMu sync.Mutex
+// calibMu serialises every calibration on this machine.
+var calibMu sync.Mutex
 
 var (
 	peerProbeMu   sync.Mutex
@@ -540,7 +665,8 @@ func fetchPeerProbe(addr string) (poolProbe, error) {
 			cancel()
 		}
 		if err != nil {
-			log.Info().Err(err).Str("peer", p.Node).Str("at", addr).Msg("pool probe: link RTT not measured; capacity kept")
+			log.Info().Err(err).Str("peer", p.Node).Str("at", addr).Msg("pool probe: link RTT not measured; capacity kept, RTT unknown")
+			p.RTTUnknown = true
 			return p, nil
 		}
 		rtt = math.Min(rtt, time.Since(t0).Seconds())
@@ -556,7 +682,11 @@ func fetchPeerProbe(addr string) (poolProbe, error) {
 	resp.Body.Close()
 	cancel()
 	if n >= poolProbeLinkMin {
-		p.LinkBps = float64(n) / math.Max(time.Since(t0).Seconds()-rtt, 1e-3)
+		d := max(time.Since(t0)-time.Duration(rtt*float64(time.Second)), time.Millisecond)
+		p.LinkBps = float64(n) / d.Seconds()
+		if rerr == nil {
+			p.linkN, p.linkD = n, d
+		}
 	}
 	if rerr != nil {
 		log.Info().Err(rerr).Str("peer", p.Node).Int64("bytes", n).Float64("link_bytes_per_sec", p.LinkBps).
@@ -570,13 +700,15 @@ func fetchPeerProbe(addr string) (poolProbe, error) {
 func (s *Server) probeAsync(node, addr string) (poolProbe, bool) {
 	pc := s.poolProbes()
 	cur, curOK := s.poolHWOf(node)
-	fetch := func() (poolProbe, error) { return fetchPeerProbe(addr) }
-	if addr == "" {
-		fetch = func() (poolProbe, error) {
-			selfProbeMu.Lock()
-			defer selfProbeMu.Unlock()
-			return s.selfProbeNow()
+	fetch := func() (poolProbe, error) {
+		p, err := fetchPeerProbe(addr)
+		if err == nil {
+			p.feedLink(node)
 		}
+		return p, err
+	}
+	if addr == "" {
+		fetch = s.selfProbeNow
 	}
 	return pc.ensureAsync(node, time.Now(), cur, curOK, fetch)
 }

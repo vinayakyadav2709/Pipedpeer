@@ -364,15 +364,104 @@ func describeShares(shares []schedule.Share) string {
 	return b.String()
 }
 
-// localRate is this node's measured items-per-second, falling back to a
-// core-count-shaped guess until something has actually run here. The absolute
-// value matters less than its ratio to the peers', since only relative speed
-// decides the split.
+// localRate is localAnchor with no peers to scale from.
 func (pm *poolManager) localRate(fn string) float64 {
+	return pm.localAnchor(nil, fn, false)
+}
+
+// localAnchor is this node's rate for fn, the one every other device in a
+// plan is scaled from (the probe ratio and the core-count prior multiply
+// it). Only ratios decide the split, but every device of one plan must be in
+// the same unit (review r2 M-d: a peer's stale 50,000 items/s blended with
+// a local 8 "cores" gave it 99.7% of the items between equal machines). In
+// order: this window's fit; the cross-run stats for this node; this node's
+// own older rate, blended by its age weight with what the peers' measured
+// rates scale to here; that scaled rate alone; and only when nothing in the
+// plan was measured in items/s, the core count (then every device is in
+// core units). logIt logs a rate scaled from peers (the plan path).
+func (pm *poolManager) localAnchor(peers []string, fn string, logIt bool) float64 {
 	if rate, _, ok := pm.rates.fit(rateKey(localDeviceID, fn)); ok && finitePos(rate) {
 		return rate
 	}
+	if pm.priorFn != nil && fn != "" && pm.selfID != "" {
+		if r, _, ok := pm.priorFn(pm.selfID, fn); ok && finitePos(r) {
+			return r
+		}
+	}
+	var staleR, staleW float64
+	if pm.staleFn != nil && fn != "" && pm.selfID != "" {
+		if r, _, w, ok := pm.staleFn(pm.selfID, fn); ok && finitePos(r) && w > 0 && w <= 1 {
+			staleR, staleW = r, w
+		}
+	}
+	scaled, n := pm.localFromPeers(peers, fn)
+	switch {
+	case n > 0 && staleW > 0:
+		return staleW*staleR + (1-staleW)*scaled
+	case n > 0:
+		if logIt {
+			log.Printf("[pool] %s: nothing measured on this node yet; planning it at %.3g items/s, scaled from %d peer(s)", fn, scaled, n)
+		}
+		return scaled
+	case staleW > 0:
+		return staleR
+	}
 	return float64(localCores())
+}
+
+// localFromPeers is what the peers' measured rates for fn (this window's
+// fit, the cross-run stats, or their own older rate) say this node does:
+// each divided by that peer's capacity over this node's (probe ratio, else
+// core counts), the median over peers. n = 0 when no peer has one.
+func (pm *poolManager) localFromPeers(peers []string, fn string) (rate float64, n int) {
+	if fn == "" {
+		return 0, 0
+	}
+	var est []float64
+	for _, p := range peers {
+		key := pm.key(p)
+		r, ok := pm.peerItemsRate(key, fn)
+		if !ok {
+			continue
+		}
+		c := float64(max(1, pm.peerCores(p))) / float64(max(1, localCores()))
+		if pm.probeFn != nil {
+			if ratio, _, ok := pm.probeFn(p, key); ok && finitePos(ratio) {
+				c = ratio
+			}
+		}
+		if v := r / c; finitePos(v) {
+			est = append(est, v)
+		}
+	}
+	if len(est) == 0 {
+		return 0, 0
+	}
+	slices.Sort(est)
+	m := est[len(est)/2]
+	if len(est)%2 == 0 {
+		m = (est[len(est)/2-1] + m) / 2
+	}
+	return m, len(est)
+}
+
+// peerItemsRate is any items/s this node has for fn on the node keyed key:
+// this window's fit, the cross-run stats, or its own older rate.
+func (pm *poolManager) peerItemsRate(key, fn string) (float64, bool) {
+	if r, _, ok := pm.rates.fit(rateKey(key, fn)); ok && finitePos(r) {
+		return r, true
+	}
+	if pm.priorFn != nil {
+		if r, _, ok := pm.priorFn(key, fn); ok && finitePos(r) {
+			return r, true
+		}
+	}
+	if pm.staleFn != nil {
+		if r, _, w, ok := pm.staleFn(key, fn); ok && finitePos(r) && w > 0 {
+			return r, true
+		}
+	}
+	return 0, false
 }
 
 // devicesFor is rateModel.devices for a map of function fn, with what the
@@ -383,10 +472,11 @@ func (pm *poolManager) localRate(fn string) float64 {
 // so the split equalises real finish times across chunks in flight instead of
 // treating every node as idle.
 func (pm *poolManager) devicesFor(peers []string, fn string, includeLocal bool) []schedule.Device {
-	devs := pm.rates.devices(nil, pm.peerCores, pm.localRate(fn), includeLocal)
+	local := pm.localAnchor(peers, fn, true)
+	devs := pm.rates.devices(nil, pm.peerCores, local, includeLocal)
 	now := time.Now()
 	for _, p := range peers {
-		rate, setup, measured := pm.peerRateSrc(p, fn)
+		rate, setup, measured := pm.peerRateWith(p, fn, local)
 		if !measured {
 			rate *= pm.loadFactor(p, now)
 		}
@@ -422,6 +512,12 @@ func (pm *poolManager) peerRate(peer, fn string) (rate, setup float64) {
 // NaN or an infinity from any of them is logged and the next source used,
 // so none reaches schedule.Compute.
 func (pm *poolManager) peerRateSrc(peer, fn string) (rate, setup float64, measured bool) {
+	return pm.peerRateWith(peer, fn, pm.localAnchor([]string{peer}, fn, false))
+}
+
+// peerRateWith is peerRateSrc with this node's rate for the plan given
+// (localAnchor), so every device of one plan is in one unit.
+func (pm *poolManager) peerRateWith(peer, fn string, local float64) (rate, setup float64, measured bool) {
 	key := pm.key(peer)
 	usable := func(src string, r, s float64) bool {
 		if finitePos(r) && finite(s) && s >= 0 {
@@ -441,8 +537,8 @@ func (pm *poolManager) peerRateSrc(peer, fn string) (rate, setup float64, measur
 	var probeR, probeS float64
 	probeOK := false
 	if pm.probeFn != nil {
-		if ratio, s, ok := pm.probeFn(peer, key); ok && ratio != 0 && usable("join probe", pm.localRate(fn)*ratio, s) {
-			probeR, probeS, probeOK = pm.localRate(fn)*ratio, s, true
+		if ratio, s, ok := pm.probeFn(peer, key); ok && ratio != 0 && usable("join probe", local*ratio, s) {
+			probeR, probeS, probeOK = local*ratio, s, true
 		}
 	}
 	if probeOK {
@@ -455,7 +551,7 @@ func (pm *poolManager) peerRateSrc(peer, fn string) (rate, setup float64, measur
 		}
 		return probeR, probeS, false
 	}
-	r, s := coresPrior(pm.peerCores(peer), pm.localRate(fn))
+	r, s := coresPrior(pm.peerCores(peer), local)
 	return r, s, false
 }
 

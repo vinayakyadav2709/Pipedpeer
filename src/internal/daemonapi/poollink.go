@@ -62,6 +62,9 @@ const (
 	pingTimeout = 2 * time.Second
 	// pingRounds: the first request may open a connection; it is not counted.
 	pingRounds = 3
+	// pingHealthRetry: a peer pinged on /health (an older build) is tried
+	// on the ping route again this often.
+	pingHealthRetry = 10 * time.Minute
 )
 
 // linkNow is the clock of every link sample (tests move it).
@@ -424,10 +427,18 @@ func pingPeer(addr, key string) {
 	}()
 	links.Lock()
 	path := pingPath
+	retry := false
 	if l := links.m[key]; l != nil && l.pingHealth {
-		path = pingPathHealth
+		if linkNow().Sub(l.pingHealthAt) < pingHealthRetry {
+			path = pingPathHealth
+		} else {
+			retry = true
+		}
 	}
 	links.Unlock()
+	if retry {
+		log.Printf("[link] %s (%s): trying %s again (pinged on %s since it lacked it)", key, addr, pingPath, pingPathHealth)
+	}
 	for i := 0; i < pingRounds; i++ {
 		if sendInFlight(key) {
 			log.Printf("[link] ping round to %s (%s) stopped after %d of %d: a pool request is in flight; next round in %v", key, addr, i, pingRounds, pingEvery)
@@ -451,9 +462,19 @@ func pingPeer(addr, key string) {
 			log.Printf("[link] %s (%s) has no %s (older build); pinging %s instead", key, addr, pingPath, pingPathHealth)
 			path = pingPathHealth
 			links.Lock()
-			linkFor(key).pingHealth = true
+			l := linkFor(key)
+			l.pingHealth, l.pingHealthAt = true, linkNow()
 			links.Unlock()
 			continue
+		}
+		if retry && path == pingPath && resp.StatusCode == http.StatusOK {
+			retry = false
+			log.Printf("[link] %s (%s) answers %s now; pinging there", key, addr, pingPath)
+			links.Lock()
+			if l := links.m[key]; l != nil {
+				l.pingHealth = false
+			}
+			links.Unlock()
 		}
 		if resp.StatusCode != http.StatusOK {
 			log.Printf("[link] ping to %s (%s) answered %s; no RTT this round", key, addr, resp.Status)
