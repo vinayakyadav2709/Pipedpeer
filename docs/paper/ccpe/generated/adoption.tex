@@ -1,0 +1,18 @@
+% Generated from docs/benchmarks/adoption-effort.md (step C2); needs booktabs.
+% Changed lines: scripts/campaign/port-lines.sh + port-lines-code.py (code only).
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & PipedPeer & Ray & Dask \\
+\midrule
+Script lines changed, W1 / W2 / W3 / sweep & 0 / 0 / 0 / 0 & 17 / 28 / 16 / 70 & 6 / 23 / 11 / 72 \\
+Commands per machine & 1 & 4 & 4 \\
+Commands once per cluster & 1 & 1 & 2 \\
+Ports to open & 4, by setup & all TCP between machines & all TCP between machines \\
+Same environment on every machine & no & yes & yes \\
+New imported package & shipped in closure & install on every node$^{a}$ & install on every node$^{b}$ \\
+Time to first result (fresh machine) & pending E5 & pending E5 & pending E5 \\
+\bottomrule
+\end{tabular}
+
+\smallskip
+\footnotesize $^{a}$ or \texttt{runtime\_env} pip list in the script; $^{b}$ or a \texttt{PipInstall} worker plugin.

@@ -5,7 +5,7 @@
 # dataframe part (numpy SVD, pandas groupby) stays local: a single in-memory
 # frame does not need distributing, and Ray's joblib docs do not tell a user
 # to distribute one (RD). Result lines unchanged.
-# Follows: https://docs.ray.io/en/latest/ray-more-libs/tasks.html
+# Follows: https://docs.ray.io/en/latest/ray-core/tasks.html
 #          https://docs.ray.io/en/latest/ray-more-libs/joblib.html
 # Original result lines, byte-for-byte:
 #   cpu.py on <cores> local cores

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # Port of pipedpeer-demo/cpu.py (W2) to Dask Distributed.
 # Distributed: the Pool items (client.map) and the joblib Mandelbrot tiles
-# (joblib.parallel_backend("dask")). Local on pc00: the numpy SVD; the pandas
-# part uses dask.dataframe per the Dask docs (from_pandas + groupby/agg + .compute()).
+# (joblib.parallel_backend("dask")). Local on pc00: the numpy SVD and the pandas
+# groupby: the frame fits in RAM, and Dask's DataFrame best practices say to use
+# pandas then ("Use pandas"), as the Ray port also keeps it local.
 # Follows: https://docs.dask.org/en/stable/scheduling.html
+#          https://docs.dask.org/en/stable/dataframe-best-practices.html
+#          https://joblib.readthedocs.io/en/stable/auto_examples/parallel/distributed_backend_simple.html
 # Disclosure: Dask workers run one thread each (cluster.sh --nworkers <cores>
-# --nthreads 1); the pandas stage uses dd.from_pandas with npartitions=2, which
-# Dask's docs warn is often slower than plain pandas for in-RAM data (M2).
+# --nthreads 1).
 # Original result lines, byte-for-byte:
 #   cpu.py on <cores> local cores
 #   Pool: <items> items, checksum <sum>
@@ -20,7 +22,6 @@ import time
 
 import numpy as np
 import pandas as pd
-from dask import dataframe as dd
 from dask.distributed import Client
 from joblib import Parallel, delayed, parallel_backend
 
@@ -88,8 +89,7 @@ def main():
             "temp": rng.normal(20, 8, ROWS),
             "rain": rng.exponential(2.0, ROWS),
         })
-        ddf = dd.from_pandas(df, npartitions=2)
-        out = ddf.groupby("city").agg({"temp": "mean", "rain": "sum"}).compute()
+        out = df.groupby("city").agg({"temp": "mean", "rain": "sum"})
         print(f"pandas: {ROWS:,} rows -> {len(out)} cities, total rain {out['rain'].sum():.1f}")
 
     timed("Pool", pool)

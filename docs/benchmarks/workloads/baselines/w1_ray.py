@@ -3,7 +3,7 @@
 # Distributed: the items as Ray tasks (@ray.remote), default num_cpus=1,
 # default retries; results gathered with ray.get in submission order.
 # Local: the checksum reduction and the result line (the same work() bodies).
-# Follows: https://docs.ray.io/en/latest/ray-more-libs/tasks.html
+# Follows: https://docs.ray.io/en/latest/ray-core/tasks.html
 # Original result line, byte-for-byte: POOLMAP-OK items=%d seconds=%.4f checksum=%.6f
 import os
 import socket

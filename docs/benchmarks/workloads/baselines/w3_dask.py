@@ -2,9 +2,11 @@
 # Port of docs/benchmarks/workloads/w3_rf.py (W3) to Dask Distributed.
 # Distributed: the n_jobs=-1 fit, via joblib.parallel_backend("dask").
 # Local: data generation, prediction, accuracy, result lines.
-# Follows: https://docs.dask.org/en/stable/
-# Disclosure: no scatter of X/y (Dask prefers workers loading data; the driver builds
-# them locally and joblib ships them per task, per RD).
+# Follows: https://joblib.readthedocs.io/en/stable/auto_examples/parallel/distributed_backend_simple.html
+#          https://ml.dask.org/joblib.html
+# X/y are not scattered by hand: joblib's dask backend scatters large arguments
+# itself, once per distinct object (joblib/_dask.py, "Automatically scatter
+# large objects").
 # Result line, byte-for-byte: accuracy: <x:.4f>
 import os
 import time

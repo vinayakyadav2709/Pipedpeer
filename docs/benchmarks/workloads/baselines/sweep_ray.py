@@ -4,9 +4,10 @@
 #   batch = max(1, ceil(100 / BENCH_TASK_MS)) items.
 # Local: building the item list and payloads, the checksum reduction and the
 # result line.
-# Follows: https://docs.ray.io/en/latest/ray-core/tasks/patterns/too-fine-grained-tasks.html
-# That page gives no millisecond threshold; ceil(100 / task_ms) is this
-# project's own batching rule, and is stated as such in the write-up.
+# Follows: https://docs.ray.io/en/latest/ray-core/patterns/too-fine-grained-tasks.html
+#          https://docs.ray.io/en/latest/ray-core/tips-for-first-time.html (Tip 2:
+#          ~0.5 ms overhead per task; its example batches 0.1 ms items into 100 ms
+#          tasks). ceil(100 / task_ms) items per task makes each task >= ~100 ms.
 # Payloads are built per item on the driver (one distinct bytes object each),
 # so pickle memoisation cannot hide the transfer.
 # Fail-fast connect as baselines/w1_ray.py.

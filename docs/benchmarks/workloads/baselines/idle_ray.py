@@ -5,7 +5,7 @@
 # is ~0.1 ms of arithmetic, which is the point (this port trains the idle case
 # of the same map, where the dispatch cost is what shows).
 # Local: the checksum reduction and the result line.
-# Follows: https://docs.ray.io/en/latest/ray-more-libs/tasks.html
+# Follows: https://docs.ray.io/en/latest/ray-core/tasks.html
 # Original result line, byte-for-byte: POOLIDLE-OK items=%d seconds=%.4f checksum=%.6f
 import os
 import socket

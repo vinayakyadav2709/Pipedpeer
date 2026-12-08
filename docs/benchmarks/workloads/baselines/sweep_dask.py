@@ -4,13 +4,15 @@
 #   batch = max(1, ceil(100 / BENCH_TASK_MS)) items.
 # Local: building the item list and payloads, the checksum reduction and the
 # result line.
-# Follows: https://docs.dask.org/en/stable/scheduling.html and
-#          https://docs.dask.org/en/stable/best-practices.html
-# Dask prefers workers to load large data themselves over client.scatter; this
-# workload's payloads are built on the driver (so the transfer is measured),
-# so they are sent with the task arguments, not scattered. Disclosed in the
-# tables. The ceil(100 / task_ms) batching rule is this project's, not a Dask
-# default.
+# Follows: https://distributed.dask.org/en/stable/efficiency.html ("use larger
+#          tasks": ~1 ms overhead per task, tasks under ~100 ms see no speedup)
+#          https://distributed.dask.org/en/stable/locality.html (data scatter)
+# Batching: ceil(100 / task_ms) items per task, so a task runs >= ~100 ms.
+# Payloads are built on the driver (so the transfer is measured); when there
+# are any, the batches are sent to the workers once with client.scatter (inside
+# the timed region) and the tasks get futures, so no payload enters the task
+# graph. Dask's best practices prefer workers loading data themselves; this
+# workload's data lives on the driver by design.
 # Fail-fast connect: Client() raises promptly on an unreachable scheduler.
 # Result line, byte-for-byte as systems.sh expects:
 #   SWEEP-OK items=%d seconds=%.4f checksum=%.6f
@@ -72,6 +74,8 @@ def main():
 
     client = Client(os.environ["DASK_SCHEDULER"])
     t0 = time.perf_counter()
+    if payload_bytes:
+        chunks = client.scatter(chunks)
     parts = client.gather(client.map(run_batch, chunks, [iters] * len(chunks)))
     dt = time.perf_counter() - t0
     out = [value for part in parts for value in part]
