@@ -13,6 +13,15 @@ Rows (medians in seconds; d(x) = 0.05 x + 0.1, best = min(plain, force)):
 10. 96 points all correct: accuracy 1.0, Wilson lower ~0.96
 11. e23.csv lacking plan_pred_s: error naming the column
 12. rows from two layouts: summarised separately, never pooled
+FEAT-H (decision conditions):
+F1. first arm 9.8 at plain 10 / force 5 / warm auto 5.2: warm correct, first wrong (regret 1.96);
+    state=warm 1/1, state=first 0/1 over the same point
+F2. first arm with a result_ok=0 run: the point stays, first fields empty
+F3. e23.csv without the load column (written before it): every row idle, an INFO line
+F4. busy and idle of one workload are two points; load=busy and the paired load=idle scope;
+    an idle point with no busy twin is not in load=idle; "all" holds idle steady points only
+F5. unsteady profile: link=unsteady and the paired link=steady scope; not in "all"
+F6. end to end with feat rows: points tex has a Load column; macros per condition scope
 """
 import csv
 import shutil
@@ -211,3 +220,98 @@ def test_end_to_end_outputs(tmp_path):
         r = subprocess.run(["pdflatex", "-interaction=nonstopmode", "-halt-on-error", "doc.tex"],
                            cwd=tmp_path, capture_output=True, text=True)
         assert r.returncode == 0, r.stdout[-2000:]
+
+
+# ---- FEAT-H -----------------------------------------------------------------
+
+def _frows(point, arms, load="idle", profile="lan", **kw):
+    rows = _rows(point, arms, profile=profile, **kw)
+    for r in rows:
+        r["load"] = load
+        r["run_id"] = f"{r['run_id']}-{profile}-{load}"
+    return rows
+
+
+def _analyse(tmp_path, rows):
+    return ag.analyse_points(ag.load_e23(_write(tmp_path, rows, cols=COLS + ["load"])))
+
+
+def _metric(summary, scope, metric="accuracy", layout="zone"):
+    hit = [s for s in summary if s["layout"] == layout and s["scope"] == scope and s["metric"] == metric]
+    return hit[0] if hit else None
+
+
+def test_F1_first_run_arm_judged_against_the_same_ground_truth(tmp_path):
+    pts, exc = _analyse(tmp_path, _frows("GT5_2", {"plain": 10, "pipedpeer-force": 5, "pipedpeer": 5.2,
+                                                    "pipedpeer-first": 9.8}))
+    assert not exc
+    p = pts[0]
+    assert p["gate_correct"] is True and p["first_correct"] is False
+    assert p["first_regret"] == pytest.approx(1.96)
+    s = ag.summarise(pts)
+    assert (_metric(s, "state=warm")["k"], _metric(s, "state=warm")["n"]) == (1, 1)
+    assert (_metric(s, "state=first")["k"], _metric(s, "state=first")["n"]) == (0, 1)
+    assert _metric(s, "state=first", "regret_median")["value"] == pytest.approx(1.96)
+
+
+def test_F2_failed_first_arm_keeps_the_point(tmp_path, capsys):
+    rows = _frows("GT5_2", {"plain": 10, "pipedpeer-force": 5, "pipedpeer": 5.2, "pipedpeer-first": 6},
+                  ok={"pipedpeer-first": [1, 0, 1]})
+    pts, exc = _analyse(tmp_path, rows)
+    assert not exc and len(pts) == 1
+    assert pts[0].get("first_med") is None and pts[0].get("first_correct") is None
+    assert "pipedpeer-first" in capsys.readouterr().err
+    assert _metric(ag.summarise(pts), "state=first") is None
+
+
+def test_F3_csv_without_load_column_is_idle(tmp_path, capsys):
+    rows = _rows("GT5_2", {"plain": 10, "pipedpeer-force": 5, "pipedpeer": 5.2})
+    loaded = ag.load_e23(_write(tmp_path, rows))
+    assert {r["load"] for r in loaded} == {"idle"}
+    assert "no load column" in capsys.readouterr().err
+
+
+def test_F4_busy_points_apart_and_paired_scope(tmp_path):
+    rows = (_frows("GT50_10", {"plain": 10, "pipedpeer-force": 5, "pipedpeer": 5.1})
+            + _frows("GT50_10", {"plain": 10, "pipedpeer-force": 8, "pipedpeer": 10.5}, load="busy")
+            + _frows("GT5_2", {"plain": 2, "pipedpeer-force": 3, "pipedpeer": 2.0}))
+    pts, exc = _analyse(tmp_path, rows)
+    assert not exc and len(pts) == 3
+    s = ag.summarise(pts)
+    assert (_metric(s, "load=busy")["k"], _metric(s, "load=busy")["n"]) == (0, 1)
+    assert (_metric(s, "load=idle")["k"], _metric(s, "load=idle")["n"]) == (1, 1)
+    assert _metric(s, "all")["n"] == 2
+    assert _metric(s, "profile=lan")["n"] == 2
+
+
+def test_F5_unsteady_profile_scope(tmp_path):
+    rows = (_frows("GT50_10", {"plain": 10, "pipedpeer-force": 5, "pipedpeer": 5.1})
+            + _frows("GT50_10", {"plain": 10, "pipedpeer-force": 12, "pipedpeer": 10.2}, profile="unsteady")
+            + _frows("GT5_2", {"plain": 2, "pipedpeer-force": 3, "pipedpeer": 2.0}))
+    pts, exc = _analyse(tmp_path, rows)
+    assert not exc and len(pts) == 3
+    s = ag.summarise(pts)
+    assert (_metric(s, "link=unsteady")["k"], _metric(s, "link=unsteady")["n"]) == (1, 1)
+    assert _metric(s, "link=steady")["n"] == 1
+    assert _metric(s, "all")["n"] == 2
+    assert _metric(s, "profile=unsteady") is None
+
+
+def test_F6_end_to_end_with_feat_rows(tmp_path):
+    rows = []
+    for w in ("GT5_2", "GT50_2", "GT500_2"):
+        rows += _frows(w, {"plain": 10, "pipedpeer-force": 5, "pipedpeer": 5.2, "pipedpeer-first": 5.3,
+                           "ray": 12, "dask": 11})
+        rows += _frows(w, {"plain": 10, "pipedpeer-force": 7, "pipedpeer": 7.1}, load="busy")
+        rows += _frows(w, {"plain": 10, "pipedpeer-force": 9, "pipedpeer": 10}, profile="unsteady")
+    src = _write(tmp_path, rows, cols=COLS + ["load"])
+    out, tex = tmp_path / "out", tmp_path / "tex"
+    ag.main([str(src), "--out", str(out), "--tex", str(tex)])
+    head = next(l for l in (tex / "gate-points.tex").read_text().splitlines() if l.startswith("Layout"))
+    assert "Load" in head
+    body = [l for l in (tex / "gate-points.tex").read_text().splitlines() if "correct" in l or "wrong" in l]
+    assert body and all(l.count("&") == head.count("&") for l in body)
+    macros = (tex / "gate-summary.tex").read_text()
+    for m in ("GateAccStateFirstZone", "GateAccStateWarmZone", "GateAccLoadBusyZone", "GateAccLinkUnsteadyZone"):
+        assert "\\" + m + "}" in macros or "\\" + m + "{" in macros, m
+    assert "load" in (out / "e23-points.csv").read_text().splitlines()[0].split(",")

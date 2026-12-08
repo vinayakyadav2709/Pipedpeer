@@ -1,6 +1,7 @@
 """analyse_gate.py -- E23 gate-accuracy analysis.
 
-Input: results/lab/analysis-input/e23.csv (columns E23_COLS, every one required).
+Input: results/lab/analysis-input/e23.csv (columns E23_COLS, every one required;
+load idle|busy is optional: a file written before it has every row idle).
 Outputs:
   <out>/e23-points.csv    per (layout, set, profile, workload): median and 95%
                           bootstrap CI per arm, best_static, gate_correct, tie,
@@ -22,6 +23,18 @@ Definitions (fixed before the run):
 A point with any run result_ok=0, a missing gate arm (plain, pipedpeer,
 pipedpeer-force) or any arm with fewer than 3 OK repeats is excluded and listed.
 Layouts are never pooled.
+
+Decision conditions (FEAT-H). A point is (layout, set, profile, load, workload).
+  first-run  the pipedpeer-first arm (decision state cleared before each run)
+             is judged against its point's own plain/force: first_correct,
+             first_regret. A first arm with a failed run or < 3 OK repeats
+             leaves those fields empty (logged); the point stays.
+  scopes     "all", set=* and profile=* hold the base points (load idle, a
+             steady profile). The condition scopes compare like with like:
+             state=warm / state=first over the points that have a first arm;
+             link=unsteady and link=steady over the (layout, set, workload)
+             measured on the unsteady profile; load=busy and load=idle over the
+             (layout, set, profile, workload) measured busy.
 """
 import argparse
 import csv
@@ -41,12 +54,14 @@ E23_COLS = ["set", "profile", "layout", "workload", "system", "repeat", "wall_s"
 GATE_ARMS = ("plain", "pipedpeer", "pipedpeer-force")
 ARMS = {"plain": "plain", "pipedpeer": "auto", "pipedpeer-force": "force",
         "ray": "ray", "dask": "dask", "ray-pool": "raypool"}
+FIRST = "pipedpeer-first"
+UNSTEADY = "unsteady"
 SLOWER_ARMS = ("pipedpeer", "ray", "dask", "ray-pool")
 # The dispatch-floor ablation (ABL-1): PIPEDPEER_POOL_MIN_WORK at a multiple of
 # its default. analyse_ablation.py reads these rows; this analysis skips them.
 ABLATION = {"pipedpeer-mw025x": 0.25, "pipedpeer-mw4x": 4.0}
 MIN_OK = 3
-KEY = ("layout", "set", "profile", "workload")
+KEY = ("layout", "set", "profile", "load", "workload")
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -66,8 +81,15 @@ def load_e23(path):
         for c in E23_COLS:
             if c not in header:
                 raise InputError(f"{path}: missing column {c}")
+        if "load" not in header:
+            print(f"INFO {path}: no load column (written before the busy condition): every row idle",
+                  file=sys.stderr)
         rows = []
         for ln, r in enumerate(rd, start=2):
+            load = (r.get("load") or "").strip() or "idle"
+            if load not in ("idle", "busy"):
+                raise InputError(f"{path}:{ln}: load={load!r} is not idle/busy")
+            r["load"] = load
             ok = r["result_ok"].strip().lower()
             if ok in ("1", "true"):
                 r["result_ok"] = True
@@ -75,7 +97,7 @@ def load_e23(path):
                 r["result_ok"] = False
             else:
                 raise InputError(f"{path}:{ln}: result_ok={r['result_ok']!r} is not 1/0")
-            if r["system"] not in ARMS and r["system"] not in ABLATION:
+            if r["system"] not in ARMS and r["system"] not in ABLATION and r["system"] != FIRST:
                 raise InputError(f"{path}:{ln}: unknown system {r['system']!r}")
             if r["result_ok"]:
                 try:
@@ -112,6 +134,8 @@ def analyse_points(rows):
         base = dict(zip(KEY, key))
         reasons = []
         for s in sorted(arms):
+            if s == FIRST:
+                continue
             bad = [r["run_id"] for r in arms[s] if not r["result_ok"]]
             if bad:
                 reasons.append(f"{s}: result_ok=0 in {len(bad)} run(s) ({' '.join(bad)})")
@@ -120,7 +144,7 @@ def analyse_points(rows):
                 reasons.append(f"{s}: arm missing")
         for s in sorted(arms):
             n_ok = sum(1 for r in arms[s] if r["result_ok"])
-            if n_ok < MIN_OK:
+            if s != FIRST and n_ok < MIN_OK:
                 reasons.append(f"{s}: {n_ok} OK repeats < {MIN_OK}")
         if reasons:
             excluded.append({**base, "reason": "; ".join(reasons)})
@@ -147,8 +171,30 @@ def analyse_points(rows):
         p["raypool_slower"] = _slower(med.get("ray-pool"), plain)
         choices = sorted({r["gate_choice"] for r in arms["pipedpeer"] if r["gate_choice"]})
         p["auto_choice"] = "+".join(choices)
+        _first(p, arms.get(FIRST), best, plain, key)
         points.append(p)
     return points, excluded
+
+
+def _first(p, runs, best, plain, key):
+    """The first-run arm's fields on point p, or none (logged) when unusable."""
+    if not runs:
+        return
+    bad = [r["run_id"] for r in runs if not r["result_ok"]]
+    n_ok = len(runs) - len(bad)
+    if bad or n_ok < MIN_OK:
+        why = f"result_ok=0 in {' '.join(bad)}" if bad else f"{n_ok} OK repeats < {MIN_OK}"
+        print(f"WARN e23 {'/'.join(key)}: {FIRST} left out ({why}); the point stays", file=sys.stderr)
+        return
+    walls = [r["wall_s"] for r in runs]
+    med = float(np.median(walls))
+    lo, hi = _boot_ci(walls)
+    p["first_med"], p["first_lo"], p["first_hi"], p["first_n"] = med, lo, hi, len(walls)
+    p["first_correct"] = bool(med <= best + d(best))
+    p["first_regret"] = med / best
+    p["first_slower"] = _slower(med, plain)
+    choices = sorted({r["gate_choice"] for r in runs if r["gate_choice"]})
+    p["first_choice"] = "+".join(choices)
 
 
 def wilson(k, n):
@@ -166,6 +212,36 @@ def _prop(layout, scope, metric, flags):
             "value": (k / n if n else None), "ci_lo": lo, "ci_hi": hi}
 
 
+def _is_base(p):
+    return p["load"] == "idle" and p["profile"] != UNSTEADY
+
+
+def _as_first(p):
+    """p seen through its first-run arm: the auto fields replaced by first_*."""
+    return {**p, "gate_correct": p["first_correct"], "regret": p["first_regret"],
+            "auto_slower": p["first_slower"]}
+
+
+def condition_scopes(pts):
+    """[(scope, points)] for the FEAT-H conditions, each compared like with like."""
+    out = []
+    firsts = [p for p in pts if p.get("first_correct") is not None]
+    if firsts:
+        out += [("state=warm", firsts), ("state=first", [_as_first(p) for p in firsts])]
+    uns = [p for p in pts if p["profile"] == UNSTEADY and p["load"] == "idle"]
+    if uns:
+        twins = {(p["set"], p["workload"]) for p in uns}
+        out += [("link=steady", [p for p in pts if _is_base(p) and (p["set"], p["workload"]) in twins]),
+                ("link=unsteady", uns)]
+    busy = [p for p in pts if p["load"] == "busy"]
+    if busy:
+        twins = {(p["set"], p["profile"], p["workload"]) for p in busy}
+        out += [("load=idle", [p for p in pts if p["load"] == "idle"
+                               and (p["set"], p["profile"], p["workload"]) in twins]),
+                ("load=busy", busy)]
+    return [(s, sp) for s, sp in out if sp]
+
+
 def summarise(points):
     out = []
     by_layout = defaultdict(list)
@@ -173,10 +249,12 @@ def summarise(points):
         by_layout[p["layout"]].append(p)
     for layout in sorted(by_layout):
         pts = by_layout[layout]
-        scopes = [("all", pts)]
+        base = [p for p in pts if _is_base(p)]
+        scopes = [("all", base)] if base else []
         for field in ("set", "profile"):
-            for v in sorted({p[field] for p in pts}):
-                scopes.append((f"{field}={v}", [p for p in pts if p[field] == v]))
+            for v in sorted({p[field] for p in base}):
+                scopes.append((f"{field}={v}", [p for p in base if p[field] == v]))
+        scopes += condition_scopes(pts)
         for scope, sp in scopes:
             out.append(_prop(layout, scope, "accuracy", [p["gate_correct"] for p in sp]))
             reg = np.array([p["regret"] for p in sp])
@@ -214,7 +292,9 @@ def write_csv(path, cols, rows):
 
 POINT_COLS = list(KEY) + [f"{t}_{x}" for t in ARMS.values() for x in ("med", "lo", "hi", "n")] + \
     ["best_static", "gate_correct", "tie", "regret", "auto_choice", "auto_slower",
-     "ray_slower", "dask_slower", "raypool_slower"]
+     "ray_slower", "dask_slower", "raypool_slower",
+     "first_med", "first_lo", "first_hi", "first_n", "first_correct", "first_regret", "first_choice",
+     "first_slower"]
 SUMMARY_COLS = ["layout", "scope", "metric", "n", "k", "value", "ci_lo", "ci_hi"]
 
 
@@ -236,8 +316,18 @@ def write_summary_tex(path, summary):
     rows = []
     for layout in sorted({s["layout"] for s in summary}):
         m = _macro(layout)
-        acc = get[(layout, "all", "accuracy")]
-        vals = {
+        for scope in sorted({s["scope"] for s in summary if s["layout"] == layout}):
+            if scope.split("=")[0] in ("state", "link", "load"):
+                a, r = get[(layout, scope, "accuracy")], get[(layout, scope, "regret_median")]
+                c = _macro(scope)
+                lines.append(f"\\providecommand{{\\GateAcc{c}{m}}}{{{_pct(a['value'])}}}")
+                lines.append(f"\\providecommand{{\\GateAcc{c}N{m}}}{{{a['n']}}}")
+                lines.append(f"\\providecommand{{\\GateRegretMed{c}{m}}}{{{r['value']:.2f}}}")
+        if (layout, "all", "accuracy") not in get:
+            print(f"WARN gate-summary: layout {layout} has no base (idle, steady) point; no headline macros",
+                  file=sys.stderr)
+        acc = get.get((layout, "all", "accuracy"))
+        vals = {} if acc is None else {
             "Accuracy": _pct(acc["value"]), "AccuracyLo": _pct(acc["ci_lo"]),
             "AccuracyHi": _pct(acc["ci_hi"]), "Points": str(acc["n"]),
             "Correct": str(acc["k"]),
@@ -245,7 +335,7 @@ def write_summary_tex(path, summary):
             "RegretPninety": f"{get[(layout, 'all', 'regret_p90')]['value']:.2f}",
             "RegretMax": f"{get[(layout, 'all', 'regret_max')]['value']:.2f}",
         }
-        for s in SLOWER_ARMS:
+        for s in SLOWER_ARMS if acc is not None else ():
             t = get[(layout, "all", f"{ARMS[s]}_slower_than_plain")]
             name = {"auto": "Auto", "ray": "Ray", "dask": "Dask", "raypool": "RayPool"}[ARMS[s]]
             vals[f"{name}Slower"] = _pct(t["value"])
@@ -269,14 +359,14 @@ def write_summary_tex(path, summary):
 
 
 def write_points_tex(path, points):
-    head = ("Layout & Set & Profile & Workload & Plain & Force & Auto & Ray & Dask & Best & Gate \\\\")
+    head = ("Layout & Set & Profile & Load & Workload & Plain & Force & Auto & First & Ray & Dask & Best & Gate \\\\")
     lines = ["% generated by scripts/campaign/analyse_gate.py from e23.csv; needs longtable",
-             "\\begin{longtable}{llllrrrrrll}", "\\hline", head, "\\hline", "\\endhead"]
+             "\\begin{longtable}{lllllrrrrrrll}", "\\hline", head, "\\hline", "\\endhead"]
     for p in points:
         cell = lambda t: "--" if p.get(f"{t}_med") is None else f"{p[t + '_med']:.2f}"
         verdict = ("correct" if p["gate_correct"] else "wrong") + (" (tie)" if p["tie"] else "")
         lines.append(" & ".join([_tex(p[k]) for k in KEY] +
-                                [cell(t) for t in ("plain", "force", "auto", "ray", "dask")] +
+                                [cell(t) for t in ("plain", "force", "auto", "first", "ray", "dask")] +
                                 [p["best_static"], verdict]) + " \\\\")
     lines += ["\\hline", "\\end{longtable}", ""]
     path.write_text("\n".join(lines))
@@ -290,6 +380,8 @@ def _plt():
 
 
 def plot_regret_cdf(path, points):
+    """Base points only (load idle, steady profile): the conditions have their scopes."""
+    points = [p for p in points if _is_base(p)]
     plt = _plt()
     layouts = sorted({p["layout"] for p in points})
     fig, axes = plt.subplots(1, len(layouts), figsize=(4.2 * len(layouts), 3.2),
@@ -317,6 +409,8 @@ GT = re.compile(r"^GT(\d+)_(\d+)$")
 
 
 def plot_gate_map(path, points):
+    """Idle points only; the unsteady profile is a panel of its own."""
+    points = [p for p in points if p["load"] == "idle"]
     plt = _plt()
     gt = []
     for p in points:

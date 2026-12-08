@@ -196,7 +196,9 @@ sys_cmd() {
 		plain)
 			printf '%s\n' "~/pipedpeer-lab/venv/bin/python $script"
 			;;
-		pipedpeer | pipedpeer-headcount | pipedpeer-noshim | pipedpeer-bare | pipedpeer-force | pipedpeer-mw025x | pipedpeer-mw4x)
+		# pipedpeer-first (E23 FEAT-H) runs exactly as pipedpeer; e23.sh clears the
+		# cluster's decision state before each of its runs
+		pipedpeer | pipedpeer-first | pipedpeer-headcount | pipedpeer-noshim | pipedpeer-bare | pipedpeer-force | pipedpeer-mw025x | pipedpeer-mw4x)
 			local shim="" grab flags=""
 			# ABL-1: the gate with its dispatch floor at 0.25x / 4x the default
 			case "$sys" in

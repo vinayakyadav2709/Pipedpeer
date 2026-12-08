@@ -126,13 +126,15 @@ _cluster_usage() {
 	cat <<'EOF'
 usage: cluster.sh up <n> [--systems pipedpeer[,ray[,...]]] [--cap <pc>=<cpus>...]
        cluster.sh down
+       cluster.sh ready <n>
 
 Bring the lab's first n PCs (lab_hosts) up as one cluster of pipedpeer
 daemons, Ray and a Dask scheduler+workers; or stop the service units again.
 The --cap <pc>=<cpus> limits a PC to cpus CPUs (AllowedCPUs) before anything
 starts; `down` and a failed run reset them. Readiness is waited for
 CLUSTER_READY_S seconds per system (default 120); the script exits 1 with
-NOT-READY <system> want=<n> have=<k> when one does not fill.
+NOT-READY <system> want=<n> have=<k> when one does not fill. `ready <n>`
+only waits for n healthy pipedpeer daemons; it starts and stops nothing.
 
 Environment:
   LAB_RESULTS       results dir (default <repo>/results/lab)
@@ -726,6 +728,15 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 		down)
 			trap cluster_cleanup EXIT
 			cluster_down
+			;;
+		ready)
+			# wait (CLUSTER_READY_S) until pc00 sees n healthy pipedpeer daemons,
+			# e.g. after e23.sh restarted them; starts and stops nothing
+			[[ "${2:-}" =~ ^[0-9]+$ ]] || { _cluster_usage >&2; exit 2; }
+			CLUSTER_N="$2"
+			_ready_hosts="$(lab_hosts "$CLUSTER_N")" || exit 1
+			mapfile -t CLUSTER_IDS <"$_ready_hosts"
+			cluster_wait_pipedpeer "$CLUSTER_N"
 			;;
 		-h | --help)
 			_cluster_usage

@@ -72,6 +72,9 @@ q="$FAKE/tc-$4"; touch "$q"
 case "$2" in
 replace) shift 4; if [[ $1 == root ]]; then k="$2"; [[ $2 == handle ]] && k="$4"; shift; echo "qdisc $k 1: root $*" >"$q"; fi ;;
 add) shift 4; echo "qdisc netem 10: $*" >>"$q" ;;
+change) [[ -e "$FAKE/tc-change-fails" ]] && exit 2; shift 4
+	if [[ $1 == root ]]; then shift; sed -i "1s/.*/qdisc tbf 1: root $*/" "$q"; else sed -i "2s/.*/qdisc netem 10: $*/" "$q"; fi
+	echo "change $*" >>"$FAKE/tc-changes" ;;
 del) if [[ ! -s $q ]]; then echo "Error: Cannot delete qdisc with handle of zero." >&2; exit 2; fi; : >"$q" ;;
 show) if [[ -s $q ]]; then sed 's/rate \([0-9]*\)mbit/rate \1Mbit/' "$q"; else echo "qdisc fq_codel 0: root refcnt 2"; fi ;;
 esac
@@ -188,6 +191,47 @@ PATH="$T/bin:/usr/bin:/bin"; rm -f "$T/bin/tc"
 out="$(PATH="$T/bin" /bin/bash "$GCP/shape.sh" show --iface eth9 2>&1)"; rc=$?
 export PATH="$T/bin:$ORIG_PATH"
 if [[ $rc == 2 ]]; then ok "shape with no tc: exit 2"; else bad "shape no tc" "rc=$rc out=$out"; fi
+
+# unsteady (FEAT-H): a detached cycler changes rate and delay every period
+newcase
+export SHAPE_STATE_DIR="$T/shape" SHAPE_PERIOD_S=0.2
+bash "$GCP/shape.sh" apply unsteady --iface eth9 --delay-ms 5 >"$T/out" 2>&1; rc=$?
+out="$(bash "$GCP/shape.sh" show --iface eth9 2>&1)"
+sleep 1.2
+pid="$(cat "$SHAPE_STATE_DIR/cycler.pid" 2>/dev/null)"
+rates="$(grep -o 'STEP rate_mbit=[0-9]*' "$SHAPE_STATE_DIR/cycle.log" 2>/dev/null | sort -u | wc -l)"
+if [[ $rc == 0 && $out == "SHAPE unsteady "* && -n $pid ]] && kill -0 "$pid" 2>/dev/null && ((rates >= 2)) &&
+	grep -q 'delay_ms=125' "$SHAPE_STATE_DIR/cycle.log" && grep -q 'rate 10mbit' "$FAKE/tc-changes"; then
+	ok "shape apply unsteady: show says unsteady, cycler alive, rate and delay (+5 ms base) change and are logged"
+else bad "shape unsteady" "rc=$rc out=$out pid=$pid rates=$rates log=$(tail -3 "$SHAPE_STATE_DIR/cycle.log" 2>&1)"; fi
+bash "$GCP/shape.sh" clear --iface eth9 >/dev/null 2>&1; rc=$?
+out="$(bash "$GCP/shape.sh" show --iface eth9 2>&1)"
+if [[ $rc == 0 && $out == "SHAPE lan rate=none delay_ms=0 iface=eth9" ]] && ! kill -0 "$pid" 2>/dev/null && grep -q ' STOP ' "$SHAPE_STATE_DIR/cycle.log"; then
+	ok "shape clear after unsteady: cycler stopped (logged), no qdisc"
+else bad "shape clear unsteady" "rc=$rc out=$out pid alive? $(kill -0 "$pid" 2>&1 && echo yes)"; fi
+
+newcase
+export SHAPE_STATE_DIR="$T/shape" SHAPE_PERIOD_S=0.2
+bash "$GCP/shape.sh" apply unsteady --iface eth9 >/dev/null 2>&1
+pid="$(cat "$SHAPE_STATE_DIR/cycler.pid" 2>/dev/null)"
+bash "$GCP/shape.sh" apply cable --iface eth9 >/dev/null 2>&1
+sleep 0.5
+out="$(bash "$GCP/shape.sh" show --iface eth9 2>&1)"
+if [[ -n $pid && $out == "SHAPE cable rate=20mbit delay_ms=0 iface=eth9" ]] && ! kill -0 "$pid" 2>/dev/null; then
+	ok "shape apply cable after unsteady: the cycler is gone, the steady profile stays"
+else bad "shape steady after unsteady" "pid=$pid out=$out"; fi
+
+newcase
+export SHAPE_STATE_DIR="$T/shape" SHAPE_PERIOD_S=0.2
+touch "$FAKE/tc-change-fails"
+bash "$GCP/shape.sh" apply unsteady --iface eth9 >/dev/null 2>&1
+sleep 0.6
+out="$(bash "$GCP/shape.sh" show --iface eth9 2>&1)"
+if grep -q 'CYCLE-FAIL' "$SHAPE_STATE_DIR/cycle.log" 2>/dev/null && [[ $out != "SHAPE unsteady "* ]]; then
+	ok "shape unsteady whose tc change fails: CYCLE-FAIL logged, cycler exits, show no longer says unsteady"
+else bad "shape unsteady tc fail" "out=$out log=$(cat "$SHAPE_STATE_DIR/cycle.log" 2>&1)"; fi
+bash "$GCP/shape.sh" clear --iface eth9 >/dev/null 2>&1
+unset SHAPE_STATE_DIR SHAPE_PERIOD_S
 
 # --- run-paper run: stub campaign -------------------------------------------
 # stubcamp: a campaign dir whose scripts only log; behaviour via STUB_* env.

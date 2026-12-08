@@ -44,6 +44,27 @@
 # more arms run the gate with PIPEDPEER_POOL_MIN_WORK at 0.25x and 4x its
 # default (pipedpeer-mw025x, pipedpeer-mw4x); --estimate prints their hours.
 #
+# Decision conditions (FEAT-H; E23_FEAT=0 turns them off), on the set
+# E23_FEAT_SET (uneven) of the layouts in E23_FEAT_LAYOUTS ("zone local"):
+#   first-run  arm pipedpeer-first on E23_FIRST_POINTS x every profile: before
+#              each of its runs every PC of the set stops its daemon, loses its
+#              decision state (E23_FIRST_RESET_GLOBS in its pipedpeer data dir:
+#              pool statistics, probe cache, shared history; logged per PC),
+#              starts again, and "cluster.sh ready" waits for the set; a run
+#              whose reset failed is skipped and logged. No warm-up run. These
+#              runs come after the profile's other points (busy included), so
+#              a reset never cools the warm arm of a point still to run.
+#   unsteady   profile unsteady (shape.sh: rate and delay cycle, emulated) on
+#              E23_UNSTEADY_POINTS x plain, pipedpeer, pipedpeer-force.
+#   busy       hog.sh on the set's PC number E23_BUSY_PC_INDEX (1, the first
+#              peer) busies half its usable CPUs during the runs of
+#              E23_BUSY_POINTS x the first profile x the three gate arms; run
+#              ids carry -busy after the profile, rows load=busy (else idle).
+# Their hours (budget E23_FEAT_BUDGET_H, 2) print as E23-FEAT-ESTIMATE; over
+# it they are cut in this order, each logged as E23-FEAT-CUT: the first-run
+# arm kept on the first profile only, repeats 5 -> 3 on unsteady and busy
+# points, the busy condition dropped. The unsteady profile is never cut.
+#
 # Budget: --estimate prints the run count and hours (local time of a point,
 # from its id or sizes.env, plus E23_RUN_OVERHEAD_S per run). Over
 # E23_BUDGET_H (10) it cuts, in this order and logging each: the even set x
@@ -57,7 +78,7 @@ E23_D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$E23_D/lib.sh"
 # shellcheck source=/dev/null
 . "$E23_D/run.sh"
-E23_COLS="set,profile,layout,workload,system,repeat,wall_s,result_ok,run_id,gate_choice,remote_items,local_items,plan_pred_s,plan_alone_s,emulated,git_commit"
+E23_COLS="set,profile,layout,workload,system,repeat,wall_s,result_ok,run_id,gate_choice,remote_items,local_items,plan_pred_s,plan_alone_s,emulated,git_commit,load"
 E23_WORKLOADS="GT5_2,GT5_10,GT5_60,GT50_2,GT50_10,GT50_60,GT500_2,GT500_10,GT500_60,GP1M_10,GP20M_10,W2,W2S,W3,W3S,SVD_S,SVD_L,A821"
 
 e23_usage() {
@@ -69,7 +90,7 @@ USAGE
 }
 
 # e23_plan: the plan as "PLAN<TAB>set<TAB>pcs<TAB>layout<TAB>profile<TAB>delay
-# <TAB>workload<TAB>repeats<TAB>arms<TAB>timeout_s" lines, after the budget
+# <TAB>workload<TAB>repeats<TAB>arms<TAB>timeout_s<TAB>load" lines (load idle|busy), after the budget
 # cuts, and the E23-ESTIMATE / E23-CUT / E23-NOTE lines that explain it.
 e23_plan() {
 	E23P_SETS="$LAB/sets.tsv" E23P_PROFILES="$LAB/profiles.tsv" E23P_SIZES="$LAB/sizes.env" \
@@ -208,7 +229,8 @@ if hours > budget:
         spread = {}
         with open(reh) as fh:
             for r in csv.DictReader(fh):
-                meds = [float(v) for k, v in r.items() if k.endswith("_med") and v not in ("", None)]
+                meds = [float(v) for k, v in r.items()
+                        if k.endswith("_med") and not k.startswith("first") and v not in ("", None)]
                 if len(meds) >= 2 and min(meds) > 0:
                     spread[r["workload"]] = max(spread.get(r["workload"], 0), max(meds) / min(meds))
         wide = sorted(w for w, v in spread.items() if v > 1.3)
@@ -230,10 +252,113 @@ if cut:
     note("E23-ESTIMATE runs=%d hours=%.1f after cuts" % (runs, hours))
 if hours > budget:
     note("E23-OVER-BUDGET %.1f h after every cut; the uneven set is never cut" % hours)
+
+# FEAT-H: first-run arm, unsteady profile, busy peer (see the file header)
+for x in plan:
+    x["load"] = "idle"
+    x["feat"] = ""
+FEAT = env.get("E23_FEAT", "1") != "0"
+FEAT_LAYOUTS = env.get("E23_FEAT_LAYOUTS", "zone local").split()
+FEAT_SET = env.get("E23_FEAT_SET", "uneven")
+GATE3 = ["plain", "pipedpeer", "pipedpeer-force"]
+reset_s = float(env.get("E23_FIRST_RESET_S", "20"))
+fbudget = float(env.get("E23_FEAT_BUDGET_H", "2"))
+
+
+def points(name, default):
+    return [w for w in env.get(name, default).split(",") if w and w in workloads]
+
+
+FIRST = points("E23_FIRST_POINTS", "GT5_2,GT50_10,GT500_10,A821,W2S")
+UNST = points("E23_UNSTEADY_POINTS", "GT5_2,GT50_10,GT500_10,GP20M_10,A821,W2S")
+BUSY = points("E23_BUSY_POINTS", "GT50_10,GT500_10,A821,W2S")
+
+
+def feat_hours(pl):
+    """First-run entries: reps runs, no warm-up, each after a reset of
+    E23_FIRST_RESET_S; unsteady and busy: every arm, warm-ups included."""
+    first = sum(x["reps"] * (local_s(x["w"]) + overhead + reset_s) for x in pl if x["feat"] == "first") / 3600
+    other = {"unsteady": 0.0, "busy": 0.0}
+    for x in pl:
+        if x["feat"] in other:
+            other[x["feat"]] += len(x["arms"]) * (x["reps"] + warm) * (local_s(x["w"]) + overhead) / 3600
+    runs = sum(x["reps"] for x in pl if x["feat"] == "first") + \
+        sum(len(x["arms"]) * (x["reps"] + warm) for x in pl if x["feat"] in other)
+    return runs, first + other["unsteady"] + other["busy"], first, other["unsteady"], other["busy"]
+
+
+feat_sets = []
+if not FEAT:
+    note("E23-NOTE feat off: E23_FEAT=0")
+else:
+    for s in sets:
+        if s["set"] != FEAT_SET:
+            continue
+        if s["layout"] not in FEAT_LAYOUTS:
+            note("E23-NOTE feat off: layout %s not in E23_FEAT_LAYOUTS (%s)" % (s["layout"], " ".join(FEAT_LAYOUTS)))
+            continue
+        feat_sets.append(s)
+    if not any(s["set"] == FEAT_SET for s in sets):
+        note("E23-NOTE feat off: no set %s in sets.tsv" % FEAT_SET)
+first_prof = profiles[0]["profile"] if profiles else ""
+for s in feat_sets:
+    profs = []
+    for x in plan:
+        if x["set"] == s["set"] and x["profile"] not in profs:
+            profs.append(x["profile"])
+    firsts = {p: [dict(x, arms=["pipedpeer-first"], load="idle", feat="first") for x in plan
+                  if x["set"] == s["set"] and x["profile"] == p and x["w"] in FIRST] for p in profs}
+    busy = [dict(set=s["set"], pcs=s["pcs"], layout=s["layout"], profile=first_prof,
+                 delay=profiles[0]["delay_ms"], w=w, reps=int(base) if base else 5, arms=list(GATE3), load="busy", feat="busy")
+            for w in BUSY]
+    unst = [dict(set=s["set"], pcs=s["pcs"], layout=s["layout"], profile="unsteady",
+                 delay=env.get("E23_UNSTEADY_DELAY_MS", "0"), w=w, reps=int(base) if base else 5, arms=list(GATE3),
+                 load="idle", feat="unsteady")
+            for w in UNST]
+    # Per profile: its idle points, then (first profile) the busy points, then
+    # the first-run arm's runs, so a reset never cools the warm arm of a point
+    # still to come under that profile; the unsteady profile after the last.
+    at = [i for i, x in enumerate(plan) if x["set"] == s["set"] and x["profile"] == first_prof]
+    if not at:
+        at = [i for i, x in enumerate(plan) if x["set"] == s["set"]] or [len(plan) - 1]
+    plan[at[-1] + 1:at[-1] + 1] = busy
+    for p in profs:
+        at = [i for i, x in enumerate(plan) if x["set"] == s["set"] and x["profile"] == p]
+        plan[at[-1] + 1:at[-1] + 1] = firsts[p]
+    at = [i for i, x in enumerate(plan) if x["set"] == s["set"]] or [len(plan) - 1]
+    plan[at[-1] + 1:at[-1] + 1] = unst
+
+if feat_sets:
+    fr, fh, f1, f2, f3 = feat_hours(plan)
+    note("E23-FEAT-ESTIMATE runs=%d hours=%.2f (budget %.1f h): first-run %.2f h, unsteady %.2f h, busy %.2f h"
+         % (fr, fh, fbudget, f1, f2, f3))
+    fcut = False
+    if fh > fbudget:
+        plan = [x for x in plan if not (x["feat"] == "first" and x["profile"] != first_prof)]
+        fr, fh, *_ = feat_hours(plan)
+        fcut = True
+        note("E23-FEAT-CUT 1 first-run arm on %s only: runs=%d hours=%.2f" % (first_prof, fr, fh))
+    if fh > fbudget:
+        for x in plan:
+            if x["feat"] in ("unsteady", "busy") and x["reps"] > 3:
+                x["reps"] = 3
+        fr, fh, *_ = feat_hours(plan)
+        note("E23-FEAT-CUT 2 repeats 5 -> 3 on unsteady and busy points: runs=%d hours=%.2f" % (fr, fh))
+    if fh > fbudget:
+        plan = [x for x in plan if x["feat"] != "busy"]
+        fr, fh, *_ = feat_hours(plan)
+        note("E23-FEAT-CUT 3 busy peer dropped: runs=%d hours=%.2f" % (fr, fh))
+    if fh > fbudget:
+        note("E23-FEAT-OVER-BUDGET %.2f h after every cut; the unsteady profile and the first-run arm on %s are never cut"
+             % (fh, first_prof))
+    elif fcut:
+        note("E23-FEAT-ESTIMATE runs=%d hours=%.2f after cuts" % (fr, fh))
+    note("E23-TOTAL-ESTIMATE hours=%.1f (base %.1f + feat %.2f)" % (hours + fh, hours, fh))
+
 for x in plan:
     t = max(600, int(10 * local_s(x["w"]) + 300))
     print("\t".join(["PLAN", x["set"], x["pcs"], x["layout"], x["profile"], x["delay"], x["w"],
-                     str(x["reps"]), ",".join(x["arms"]), str(t)]))
+                     str(x["reps"]), ",".join(x["arms"]), str(t), x["load"]]))
 PY
 }
 
@@ -242,18 +367,20 @@ e23_emulated() {
 	if [[ "$1" == local || "$2" != lan || "$3" != 0 ]]; then echo 1; else echo 0; fi
 }
 
-# e23_row <set> <profile> <layout> <delay> <w> <system> <repeat> <run_id>: the
-# run's e23.csv row from its runs.jsonl record, replacing an earlier row of the
-# same run_id. No record (or no wall time): no row, and the reason is logged.
+# e23_row <set> <profile> <layout> <delay> <w> <system> <repeat> <run_id> [load]:
+# the run's e23.csv row from its runs.jsonl record, replacing an earlier row of
+# the same run_id (load idle|busy, default idle). A CSV written before a column
+# existed gets the column appended, its old rows left empty there. No record (or no wall time): no row, and the reason is logged.
 e23_row() {
 	local out="$LAB/analysis-input/e23.csv" line rc=0
 	mkdir -p "$LAB/analysis-input"
 	[[ -s "$out" ]] || printf '%s\n' "$E23_COLS" >"$out"
 	line="$(E23R_RUNS="$LAB/runs.jsonl" E23R_CSV="$out" E23R_EMU="$(e23_emulated "$3" "$2" "$4")" \
-		python3 - "$@" <<'PY'
+		E23R_COLS="$E23_COLS" python3 - "$@" <<'PY'
 import csv, json, os, sys
 
 set_, profile, layout, delay, w, system, rep, run_id = sys.argv[1:9]
+load = sys.argv[9] if len(sys.argv) > 9 and sys.argv[9] else "idle"
 rec = None
 try:
     with open(os.environ["E23R_RUNS"]) as fh:
@@ -292,12 +419,16 @@ if system.startswith("pipedpeer"):
                 gate[k] = repr(round(float(sum(vals)), 6))
 row = {"set": set_, "profile": profile, "layout": layout, "workload": w, "system": system,
        "repeat": rep, "wall_s": str(wall), "result_ok": str(ok), "run_id": run_id,
-       "emulated": os.environ["E23R_EMU"], "git_commit": rec.get("git_commit") or "", **gate}
+       "emulated": os.environ["E23R_EMU"], "git_commit": rec.get("git_commit") or "", "load": load, **gate}
 path = os.environ["E23R_CSV"]
 with open(path, newline="") as fh:
     rd = csv.DictReader(fh)
-    cols = rd.fieldnames
+    cols = list(rd.fieldnames or [])
     rows = [r for r in rd if r["run_id"] != run_id]
+added = [c for c in os.environ["E23R_COLS"].split(",") if c not in cols]
+if added:
+    cols += added
+    msg.append("e23.csv had no column %s: appended, earlier rows empty there" % ",".join(added))
 rows.append(row)
 tmp = path + ".tmp"
 with open(tmp, "w", newline="") as fh:
@@ -335,7 +466,71 @@ e23_fresh() {
 	fi
 }
 
-E23_PCS=() E23_SHAPED=0 E23_CLUSTER_UP=0 E23_METRICS="" E23_HFILE=""
+E23_PCS=() E23_SHAPED=0 E23_CLUSTER_UP=0 E23_METRICS="" E23_HFILE="" E23_HOG_PC=""
+
+# e23_hog_start: hog.sh copied to the set's busy PC and started there; logs
+# HOG-START <pc> pid=... Fails (logged as a blocker) when it did not start.
+e23_hog_start() {
+	local pc="${E23_PCS[${E23_BUSY_PC_INDEX:-1}]:-}" out
+	if [[ -z "$pc" ]]; then
+		_run_blocker "E23 busy: the set has no PC number ${E23_BUSY_PC_INDEX:-1}; busy runs skipped"
+		return 1
+	fi
+	E23_HOG_PC="$pc"
+	if ! lab_rsync "$E23_D/hog.sh" "$pc:pipedpeer-lab/hog.sh" >/dev/null; then
+		_run_blocker "E23 busy: could not copy hog.sh to $pc; busy runs skipped"
+		return 1
+	fi
+	if ! out="$(lab_ssh "$pc" "bash ~/pipedpeer-lab/hog.sh start" 2>&1)" || [[ "$out" != *"HOG pid="* ]]; then
+		_run_blocker "E23 busy: hog start failed on $pc ($out); busy runs skipped"
+		e23_hog_stop
+		return 1
+	fi
+	out="$(grep -m1 '^HOG pid=' <<<"$out")"
+	lab_log "E23: HOG-START $pc ${out#HOG }"
+}
+
+e23_hog_stop() {
+	local pc="$E23_HOG_PC" out
+	[[ -n "$pc" ]] || return 0
+	if out="$(lab_ssh "$pc" "bash ~/pipedpeer-lab/hog.sh stop" 2>&1)"; then
+		lab_log "E23: HOG-STOP $pc $out"
+	else
+		lab_log "E23: HOG-STOP $pc FAILED ($out); stop it by hand: bash ~/pipedpeer-lab/hog.sh stop"
+	fi
+	E23_HOG_PC=""
+}
+
+# e23_first_reset <run_id>: every PC of the set loses its decision state
+# (daemons stopped, E23_FIRST_RESET_GLOBS removed from its pipedpeer data dir,
+# what was removed logged per PC), the daemons start again and cluster.sh
+# ready waits for them. Fails when any step failed; the daemons are started
+# again either way.
+E23_FIRST_RESET_GLOBS="${E23_FIRST_RESET_GLOBS:-poolstats*.json poolprobe*.json probe*.json poolshared*.json sharedstats*.json}"
+e23_first_reset() {
+	local id="$1" pc out fail=0
+	for pc in "${E23_PCS[@]}"; do
+		# shellcheck disable=SC2016  # expands on the PC
+		if ! out="$(lab_ssh "$pc" 'pipedpeer stop >/dev/null 2>&1 || echo "NOTE pipedpeer stop failed"; d="${XDG_DATA_HOME:-$HOME/.local/share}/pipedpeer"; rm_=""; for g in '"$E23_FIRST_RESET_GLOBS"'; do for f in "$d"/$g; do [ -e "$f" ] || continue; rm -f "$f" && rm_="$rm_ ${f##*/}"; done; done; echo "REMOVED${rm_:- nothing}"' 2>&1)"; then
+			lab_log "E23 $id: RESET $pc FAILED (stop/remove): $out"
+			fail=1
+		else
+			lab_log "E23 $id: RESET $pc removed:${out##*REMOVED}"
+			grep -q '^NOTE ' <<<"$out" && lab_log "E23 $id: RESET $pc $(grep '^NOTE ' <<<"$out" | head -1)"
+		fi
+	done
+	for pc in "${E23_PCS[@]}"; do
+		if ! out="$(lab_ssh "$pc" "pipedpeer start" 2>&1)"; then
+			lab_log "E23 $id: RESET $pc: pipedpeer start FAILED: $out"
+			fail=1
+		fi
+	done
+	if ! "$CLUSTER_SH" ready "${#E23_PCS[@]}" >/dev/null; then
+		lab_log "E23 $id: RESET: cluster.sh ready ${#E23_PCS[@]} failed"
+		fail=1
+	fi
+	return "$fail"
+}
 
 e23_shape_clear() {
 	local pc
@@ -376,6 +571,7 @@ e23_metrics_stop() {
 e23_cleanup() {
 	local rc=$?
 	trap - EXIT
+	e23_hog_stop
 	((E23_SHAPED)) && e23_shape_clear
 	e23_metrics_stop
 	if ((E23_CLUSTER_UP)); then
@@ -403,6 +599,7 @@ e23_set_start() {
 }
 
 e23_set_end() {
+	e23_hog_stop
 	((E23_SHAPED)) && e23_shape_clear
 	if ((E23_CLUSTER_UP)); then
 		"$CLUSTER_SH" down || lab_log "E23: cluster down failed"
@@ -418,6 +615,11 @@ e23_run() {
 	id="$(_run_id "$exp" "$w" "$sys" "$n" "$rep" "$warm")"
 	if ! _run_id_in_runs "$id"; then
 		e23_fresh "$CAMPAIGN_SUBMIT_PC" "$id"
+		if [[ "$sys" == pipedpeer-first ]] && ! e23_first_reset "$id"; then
+			lab_log "E23 $id: skipped: the decision-state reset failed, so it would not be a first decision"
+			E23_LAST_ID="$id"
+			return 0
+		fi
 	fi
 	if [[ -n "${E23_RAY_GUARD:-}" && ( "$sys" == ray || "$sys" == ray-pool ) ]]; then
 		"$E23_RAY_GUARD" guard "$point" -- "$E23_D/e23.sh" --one "$exp" "$w" "$sys" "$n" "$rep" "$warm" "$to" || rc=$?
@@ -433,10 +635,12 @@ e23_run() {
 	return 0
 }
 
-# e23_point <set> <layout> <profile> <delay> <w> <reps> <arms> <timeout> <n>
+# e23_point <set> <layout> <profile> <delay> <w> <reps> <arms> <timeout> <n> <load>
 e23_point() {
-	local set="$1" layout="$2" prof="$3" delay="$4" w="$5" reps="$6" to="$8" n="$9"
-	local exp="E23-$layout-$set-$prof" point="$layout-$set-$prof-$w" sys rep rc
+	local set="$1" layout="$2" prof="$3" delay="$4" w="$5" reps="$6" to="$8" n="$9" load="${10:-idle}"
+	local cond="$prof"
+	[[ "$load" == busy ]] && cond="$prof-busy"
+	local exp="E23-$layout-$set-$cond" point="$layout-$set-$cond-$w" sys rep rc
 	local -a arms=() order=()
 	local -A skip=()
 	IFS=',' read -r -a arms <<<"$7"
@@ -447,6 +651,8 @@ e23_point() {
 	if ((E23_WARMUP > 0)); then
 		for sys in "${arms[@]}"; do
 			[[ -n "${skip[$sys]:-}" ]] && continue
+			# the first-run arm has no warm-up: its point is a cold decision
+			[[ "$sys" == pipedpeer-first ]] && continue
 			rc=0
 			e23_run "$exp" "$w" "$sys" "$n" 0 1 "$to" "$point" || rc=$?
 			((rc == 3)) && skip[$sys]=1
@@ -462,7 +668,7 @@ e23_point() {
 				skip[$sys]=1
 				continue
 			fi
-			e23_row "$set" "$prof" "$layout" "$delay" "$w" "$sys" "$rep" "$E23_LAST_ID"
+			e23_row "$set" "$prof" "$layout" "$delay" "$w" "$sys" "$rep" "$E23_LAST_ID" "$load"
 		done
 	done
 }
@@ -499,11 +705,11 @@ e23_main() {
 			[[ "$line" == PLAN$'\t'* ]] || printf '%s\n' "$line"
 		done
 		if ((dry)); then
-			local _p s _pcs _l p _d w _r a _t
+			local _p s _pcs _l p _d w _r a _t c
 			for line in "${lines[@]}"; do
 				[[ "$line" == PLAN$'\t'* ]] || continue
-				IFS=$'\t' read -r _p s _pcs _l p _d w _r a _t <<<"$line"
-				for sys in ${a//,/ }; do printf 'RUN %s %s %s %s\n' "$s" "$p" "$w" "$sys"; done
+				IFS=$'\t' read -r _p s _pcs _l p _d w _r a _t c <<<"$line"
+				for sys in ${a//,/ }; do printf 'RUN %s %s %s %s%s\n' "$s" "$p" "$w" "$sys" "$([[ "$c" == busy ]] && echo " busy")"; done
 			done
 		fi
 		exit 0
@@ -521,19 +727,22 @@ e23_main() {
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
 
-	local cur_set="" cur_prof="" set_ok=0 prof_ok=0 _p s pcs l p d w r a t
+	local cur_set="" cur_prof="" cur_load="idle" set_ok=0 prof_ok=0 load_ok=1 _p s pcs l p d w r a t c
 	for line in "${lines[@]}"; do
 		[[ "$line" == PLAN$'\t'* ]] || continue
-		IFS=$'\t' read -r _p s pcs l p d w r a t <<<"$line"
+		IFS=$'\t' read -r _p s pcs l p d w r a t c <<<"$line"
+		c="${c:-idle}"
 		if [[ "$s" != "$cur_set" ]]; then
 			e23_metrics_stop
 			[[ -n "$cur_set" ]] && e23_set_end
-			cur_set="$s" cur_prof="" set_ok=0
+			cur_set="$s" cur_prof="" cur_load="idle" load_ok=1 set_ok=0
 			e23_set_start "$s" "$pcs" && set_ok=1
 		fi
 		((set_ok)) || continue
 		if [[ "$p" != "$cur_prof" ]]; then
 			e23_metrics_stop
+			e23_hog_stop
+			cur_load="idle" load_ok=1
 			cur_prof="$p" prof_ok=0
 			e23_shape_apply "$p" "$d" && prof_ok=1
 			if ((prof_ok)); then
@@ -545,7 +754,16 @@ e23_main() {
 			fi
 		fi
 		((prof_ok)) || continue
-		e23_point "$s" "$l" "$p" "$d" "$w" "$r" "$a" "$t" "${#E23_PCS[@]}"
+		if [[ "$c" != "$cur_load" ]]; then
+			cur_load="$c" load_ok=1
+			if [[ "$c" == busy ]]; then
+				e23_hog_start || load_ok=0
+			else
+				e23_hog_stop
+			fi
+		fi
+		((load_ok)) || continue
+		e23_point "$s" "$l" "$p" "$d" "$w" "$r" "$a" "$t" "${#E23_PCS[@]}" "$c"
 	done
 	e23_metrics_stop
 	[[ -z "$cur_set" ]] || e23_set_end
