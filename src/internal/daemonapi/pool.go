@@ -370,6 +370,38 @@ func (pm *poolManager) peerCores(peer string) int {
 type provenance struct {
 	mu    sync.Mutex
 	parts []provPart
+	pln   provPlan
+}
+
+// provPlan is what the measured split predicted for the request: the
+// makespan it planned, the best single device's time for the same items, and
+// how many devices it admitted. Sub-batches of one request (micro-chunks) run
+// one after another, so their predictions add. Zero when no plan was computed
+// (headcount split, no peer); the receipt then omits the keys.
+type provPlan struct {
+	PredS   float64 `json:"plan_pred_s,omitempty"`
+	AloneS  float64 `json:"plan_alone_s,omitempty"`
+	Devices int     `json:"plan_devices,omitempty"`
+}
+
+func (p *provenance) notePlan(predS, aloneS float64, devices int) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pln.PredS += predS
+	p.pln.AloneS += aloneS
+	p.pln.Devices = max(p.pln.Devices, devices)
+}
+
+func (p *provenance) plan() provPlan {
+	if p == nil {
+		return provPlan{}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.pln
 }
 
 // provPart.Where is "local" for work this node ran, or "peer:<host:port>".

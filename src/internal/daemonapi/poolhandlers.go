@@ -318,7 +318,7 @@ func (s *Server) writePoolReply(w http.ResponseWriter, frames bool, results []an
 	// ran, not merely that it was accepted.
 	w.Header().Set("Content-Type", framesContentType)
 	w.WriteHeader(http.StatusOK)
-	w.Write(buildResultFrames(poolFramesHeader(len(results), s.nodeID, prov.snapshot()), results))
+	w.Write(buildResultFrames(poolFramesHeaderPlan(len(results), s.nodeID, prov.snapshot(), prov.plan()), results))
 }
 
 // runMicroChunks splits a too-large request into sequential sub-batches sized
@@ -466,6 +466,7 @@ func relabelForwardedReceipt(body []byte, peer string) []byte {
 		Receipt       struct {
 			Node  string     `json:"node"`
 			Parts []provPart `json:"parts"`
+			provPlan
 		} `json:"receipt"`
 	}
 	if err := json.Unmarshal(body[:nl], &hdr); err != nil {
@@ -480,7 +481,7 @@ func relabelForwardedReceipt(body []byte, peer string) []byte {
 			hdr.Receipt.Parts[i].Where = "peer:" + peer
 		}
 	}
-	out := poolFramesHeader(*hdr.ResultsFrames, hdr.Receipt.Node, hdr.Receipt.Parts)
+	out := poolFramesHeaderPlan(*hdr.ResultsFrames, hdr.Receipt.Node, hdr.Receipt.Parts, hdr.Receipt.provPlan)
 	return append(out, body[nl+1:]...)
 }
 

@@ -112,6 +112,20 @@ Recent runs:
 | Total payload near the pool request ceiling | `poolhandlers.go:58,66-71` | 64 x 20 MB = 1.28 GB, under 2 GiB; a lower cgroup budget halves the ceiling, so a local-only decision is reported with its receipt |
 | An older `sizes.env` without the sweep keys | foreseen | the run stops and names the key; re-calibrate |
 
+## 7a. E23: gate accuracy (`scripts/campaign/e23.sh`)
+
+| Case | Source | Handling |
+|---|---|---|
+| Sets and profiles | `$LAB/sets.tsv` (set, pcs, layout), `$LAB/profiles.tsv` (profile, delay_ms) | every (set, profile, workload, system) runs once per repeat; a set whose PCs are not the first of `hosts.tsv` is skipped with a BLOCKERS line |
+| Profile change | foreseen | `shape.sh apply` on every PC of the set before the profile's first run; each PC's `SHAPE` line goes to `logs/e23-shape.log`; a PC that cannot be shaped skips the profile, never runs it unshaped |
+| Exit by Ctrl-C, SIGTERM or an error | foreseen | `shape.sh clear` on the set's PCs, metrics stopped, `cluster.sh down` |
+| Gate fields of a row | receipt `remote_items`, `parts[].plan_pred_s` / `plan_alone_s` | pipedpeer and pipedpeer-force only; `gate_choice` = distributed when `remote_items` > 0; the plan fields are the sum over the run's parts; ray, dask, ray-pool and plain leave them empty, not 0 |
+| A run without a record or wall time | foreseen | no row; the reason is logged |
+| A crashed pass resumed | traps 2026-11-09 (ALREADY-STARTED) | recorded run ids are skipped; an unrecorded run's dir on the PC is moved aside before the run starts again |
+| Over the time budget | `e23.sh --estimate` | cuts, logged in this order: even x fibre, even x lan, then repeats 5 -> 3 for points whose arms differ by more than 30% in the rehearsal; the uneven set is never dropped |
+| A Ray arm that stalls | `E23_RAY_GUARD` exit 3 | that system is skipped for the rest of the point; `RAY-STALL` in BLOCKERS.md |
+| emulated | foreseen | 1 for any shaped profile, a non-zero delay or the container lab (layout local); 0 only for unshaped lan on real machines |
+
 ## 8. Membership and failure
 
 | Case | Source | Handling |

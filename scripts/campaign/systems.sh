@@ -9,7 +9,8 @@
 #
 # pipedpeer has no sync details here: pipedpeer-headcount is the same command
 # (E4 sets PIPEDPEER_POOL_SPLIT on pc00's daemon before it runs), and
-# pipedpeer-noshim only adds -e PIPEDPEER_SHIM=0.
+# pipedpeer-noshim only adds -e PIPEDPEER_SHIM=0; pipedpeer-force (E23) adds
+# --distribute force, which skips the shim's local-or-spread gates.
 
 # shellcheck disable=SC2088  # the tildes expand on the remote shell, not here
 set -euo pipefail
@@ -23,7 +24,10 @@ _sys_script() {
 		T1) printf '%s' 't1_mlp.py' ;;
 		idle) printf '%s' 'pool_idle.py' ;;
 		trivial) printf '%s' 'trivial.py' ;;
-		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL) printf '%s' 'sweep_map.py' ;;
+		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL | GT* | GP* | A821) printf '%s' 'sweep_map.py' ;;
+		W2S) printf '%s' "cpu.py --items $((${W2_ITEMS:?W2_ITEMS not in sizes.env} / 5))" ;;
+		W3S) printf '%s' 'w3_rf.py' ;;
+		SVD_S | SVD_L) printf '%s' 'svd.py' ;;
 		noop) printf '%s' 'noop_map.py' ;;
 		lat) printf '%s' 'lat_map.py' ;;
 		fileio) printf '%s' 'fileio.py' ;;
@@ -41,10 +45,12 @@ _sys_port() {
 		T1) printf '%s' 't1' ;;
 		trivial) printf '%s' 'trivial' ;;
 		idle) printf '%s' 'idle' ;;
-		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | EL) printf '%s' 'sweep' ;;
+		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | EL | GT* | GP* | A821) printf '%s' 'sweep' ;;
+		W2S) printf '%s' 'w2' ;;
+		W3S) printf '%s' 'w3' ;;
 		noop) printf '%s' 'noop' ;;
 		lat) printf '%s' 'lat' ;;
-		SB | fileio) return 1 ;; # E20 runs on Pipedpeer only: no baseline port
+		SB | fileio | SVD_S | SVD_L) return 1 ;; # E20 and E23's numpy points: no baseline port
 		*) echo "sys: no port for workload $w" >&2; return 1 ;;
 	esac
 }
@@ -64,8 +70,40 @@ _sys_sweep_params() {
 		DS20M) printf '%s %s 20000000' "${SWEEP_DATA_ITEMS:?SWEEP_DATA_ITEMS not in sizes.env}" "${SWEEP_DATA_TASK_MS:?SWEEP_DATA_TASK_MS not in sizes.env}" ;;
 		SB) printf '%s 100 0' "$((${SWEEP_TOTAL_MS:?SWEEP_TOTAL_MS not in sizes.env} / 4 / 100))" ;;
 		EL) printf '%s %s 0' "${ELASTIC_ITEMS:?ELASTIC_ITEMS not in sizes.env}" "${ELASTIC_TASK_MS:?ELASTIC_TASK_MS not in sizes.env}" ;;
+		A821) printf '48 48 0' ;; # E23: the 8:2:1 case's 48 items of ~48 ms
+		GT* | GP*) _sys_gt_params "$w" ;;
 		*) echo "sys: not a sweep workload $w" >&2; return 1 ;;
 	esac
+}
+
+# _sys_gt_params GT<grain_ms>_<local_s> | GP<1M|20M>_<local_s>: E23's grain x
+# size grid on sweep_map.py. GT: items = local_s x 1000 x BENCH_PROCS /
+# grain_ms, so the plain run on the submitter (BENCH_PROCS cores, from
+# calibrate) takes about local_s. GP: the payload points, 1 MB or 20 MB per
+# item at a 50 ms grain, with the items capped so the payload built on the
+# driver stays under GP_MAX_BYTES (1.2 GB; 20 MB x 800 items would be 16 GB)
+# and the grain raised to keep local_s.
+_sys_gt_params() {
+	local w="$1" g s payload=0 items procs cap
+	procs="${BENCH_PROCS:?BENCH_PROCS not in sizes.env}"
+	if [[ "$w" =~ ^GT([0-9]+)_([0-9]+)$ ]]; then
+		g="${BASH_REMATCH[1]}" s="${BASH_REMATCH[2]}"
+		((g > 0)) || { echo "sys: GT grain must be > 0 in $w" >&2; return 1; }
+		items=$((s * 1000 * procs / g))
+		((items >= 1)) || items=1
+	elif [[ "$w" =~ ^GP(1M|20M)_([0-9]+)$ ]]; then
+		s="${BASH_REMATCH[2]}"
+		case "${BASH_REMATCH[1]}" in 1M) payload=1000000 ;; 20M) payload=20000000 ;; esac
+		cap=$((${GP_MAX_BYTES:-1200000000} / payload))
+		items=$((s * 1000 * procs / 50))
+		((items > cap)) && items=$cap
+		((items >= 1)) || items=1
+		g=$((s * 1000 * procs / items))
+	else
+		echo "sys: not a GT/GP workload $w" >&2
+		return 1
+	fi
+	printf '%s %s %s' "$items" "$g" "$payload"
 }
 
 # _sys_sizeenv <w> <n>: `K=V K=V` workload size assignments (values from
@@ -75,7 +113,7 @@ _sys_sweep_params() {
 _sys_sizeenv() {
 	local w="$1" n="$2" items ms payload params
 	case "$w" in
-		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL)
+		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL | GT* | GP* | A821)
 			params="$(_sys_sweep_params "$w")" || return 1
 			read -r items ms payload <<<"$params"
 			printf 'BENCH_ITEMS=%s BENCH_TASK_MS=%s BENCH_ITERS_PER_MS=%s BENCH_PROCS=%s BENCH_PAYLOAD_BYTES=%s' \
@@ -93,8 +131,11 @@ _sys_sizeenv() {
 			printf 'BENCH_ITEMS=%s BENCH_PROCS=%s' "$items" "${BENCH_PROCS:-0}"
 			;;
 		W3) printf 'BENCH_TREES=%s' "${W3_TREES:?W3_TREES not in sizes.env}" ;;
+		W3S) printf 'BENCH_TREES=%s' "$((${W3_TREES:?W3_TREES not in sizes.env} / 5 > 0 ? W3_TREES / 5 : 1))" ;;
+		SVD_S) printf 'BENCH_SVD_N=%s' "${SVD_N_S:-2000}" ;;
+		SVD_L) printf 'BENCH_SVD_N=%s' "${SVD_N_L:-4000}" ;;
 		T1) printf 'BENCH_EPOCHS=%s' "${T1_EPOCHS:?T1_EPOCHS not in sizes.env}" ;;
-		W2 | trivial) ;;
+		W2 | W2S | trivial) ;;
 		*) echo "sys: unknown workload $w" >&2; return 1 ;;
 	esac
 }
@@ -120,15 +161,20 @@ sys_cmd() {
 	stem="$(_sys_port "$w" 2>/dev/null)" || stem=""
 	# $script already carries W2's --items (an extra $args there doubled it); the
 	# baselines (ray, dask, ssh) take it from $args.
-	case "$w" in W2) args="--items ${W2_ITEMS:?W2_ITEMS not in sizes.env}" ;; esac
+	case "$w" in
+		W2) args="--items ${W2_ITEMS:?W2_ITEMS not in sizes.env}" ;;
+		W2S) args="--items $((${W2_ITEMS:?W2_ITEMS not in sizes.env} / 5))" ;;
+	esac
 
 	case "$sys" in
 		plain)
 			printf '%s\n' "~/pipedpeer-lab/venv/bin/python $script"
 			;;
-		pipedpeer | pipedpeer-headcount | pipedpeer-noshim | pipedpeer-bare)
+		pipedpeer | pipedpeer-headcount | pipedpeer-noshim | pipedpeer-bare | pipedpeer-force)
 			local shim="" grab flags=""
 			[[ "$sys" == pipedpeer-bare ]] && flags=" --isolate=false"
+			# E23's forced arm: the shim's gates are skipped, every map spreads
+			[[ "$sys" == pipedpeer-force ]] && flags=" --distribute force"
 			# E15/E16: work must leave the machine, or a no-op never measures the network
 			case "$w" in noop | lat) flags+=" --distribute force" ;; esac
 			[[ "$sys" == pipedpeer-noshim ]] && shim="-e PIPEDPEER_SHIM=0"
@@ -152,8 +198,13 @@ sys_cmd() {
 		ray | ray-pool)
 			[[ -n "$stem" ]] || { echo "sys: $sys has no port for $w" >&2; return 1; }
 			if [[ "$sys" == ray-pool ]]; then
-				# E6's labelled arm: the old multiprocessing.Pool code on Ray, W1 only
-				[[ "$w" == W1 ]] || { echo "sys: ray-pool runs only W1" >&2; return 1; }
+				# E6's labelled arm: the old multiprocessing.Pool code on Ray; E23
+				# runs the sweep's Pool code the same way on its GT points
+				if [[ "$w" == GT* ]]; then
+					printf '%s\n' "RAY_ADDRESS=$(lab_ip pc00):6379 ~/pipedpeer-lab/venv/bin/python baselines/sweep_ray_pool.py $args"
+					return 0
+				fi
+				[[ "$w" == W1 ]] || { echo "sys: ray-pool runs only W1 and GT*" >&2; return 1; }
 				stem="w1"
 				printf '%s\n' "RAY_ADDRESS=$(lab_ip pc00):6379 ~/pipedpeer-lab/venv/bin/python baselines/w1_ray_pool.py $args"
 				return 0
@@ -185,11 +236,12 @@ sys_result_regex() {
 	case "$w" in
 		W1) printf '%s\n' '^POOLMAP-OK items=[0-9]+ seconds=[0-9.]+ checksum=[0-9.]+$' ;;
 		idle) printf '%s\n' '^POOLIDLE-OK items=[0-9]+ seconds=[0-9.]+ checksum=[0-9.]+$' ;;
-		W2) printf '%s\n' '^(Pool: [0-9]+ items, checksum [0-9.]+|joblib: [0-9]+ Mandelbrot tiles, [0-9]+ points inside|numpy: largest singular value [0-9.]+|pandas: [0-9,]+ rows -> [0-9]+ cities, total rain [0-9.]+)$' ;;
-		W3) printf '%s\n' '^accuracy: [0-9.]+$' ;;
+		W2 | W2S) printf '%s\n' '^(Pool: [0-9]+ items, checksum [0-9.]+|joblib: [0-9]+ Mandelbrot tiles, [0-9]+ points inside|numpy: largest singular value [0-9.]+|pandas: [0-9,]+ rows -> [0-9]+ cities, total rain [0-9.]+)$' ;;
+		W3 | W3S) printf '%s\n' '^accuracy: [0-9.]+$' ;;
+		SVD_S | SVD_L) printf '%s\n' '^SVD-OK n=[0-9]+ sigma=[0-9.]+$' ;;
 		T1) printf '%s\n' '^(final loss|weight checksum): [0-9.]+$' ;;
 		trivial) printf '%s\n' '^TRIVIAL-OK$' ;;
-		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL) printf '%s\n' '^SWEEP-OK items=[0-9]+ seconds=[0-9.]+ checksum=[0-9.]+$' ;;
+		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL | GT* | GP* | A821) printf '%s\n' '^SWEEP-OK items=[0-9]+ seconds=[0-9.]+ checksum=[0-9.]+$' ;;
 		noop) printf '%s\n' '^NOOP-OK items=[0-9]+ seconds=[0-9.]+ tasks_per_s=[0-9.]+$' ;;
 		lat) printf '%s\n' '^LAT-OK n=[0-9]+ p50_ms=[0-9.]+ p90_ms=[0-9.]+ p99_ms=[0-9.]+$' ;;
 		fileio) printf '%s\n' '^FILEIO-OK files=[0-9]+ bytes=[0-9]+ seconds=[0-9.]+$' ;;

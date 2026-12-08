@@ -116,9 +116,14 @@ _run_size_json() {
 			;;
 		W2) printf '{"W2_ITEMS":%s}' "${W2_ITEMS:?W2_ITEMS not in sizes.env}" ;;
 		W3) printf '{"BENCH_TREES":%s}' "${W3_TREES:?W3_TREES not in sizes.env}" ;;
+		W2S) printf '{"W2_ITEMS":%s}' "$((${W2_ITEMS:?W2_ITEMS not in sizes.env} / 5))" ;;
+		W3S | SVD_S | SVD_L)
+			# the assignment systems.sh exports, as a JSON object
+			_sys_sizeenv "$w" "$n" | awk -F= '{ printf "{\"%s\":%s}", $1, $2 }'
+			;;
 		T1) printf '{"BENCH_EPOCHS":%s}' "${T1_EPOCHS:?T1_EPOCHS not in sizes.env}" ;;
 		trivial) printf '{}' ;;
-		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL)
+		TS1 | TS10 | TS100 | TS1000 | DS10K | DS1M | DS20M | SB | EL | GT* | GP* | A821)
 			params="$(_sys_sweep_params "$w")" || return 1
 			read -r items ms payload <<<"$params"
 			printf '{"items":%s,"task_ms":%s,"payload_bytes":%s}' "$items" "$ms" "$payload"
@@ -230,16 +235,18 @@ elif reffile:
     ref = "reference"
     with open(reffile, encoding="utf-8") as fh:
         ref_lines = [l.rstrip("\n") for l in fh if l.strip()]
-    if (w in ("W1", "idle") or w.startswith(("TS", "DS")) or w == "SB") and ref_lines and result_lines:
+    if (w in ("W1", "idle", "SB", "A821") or w.startswith(("TS", "DS", "GT", "GP"))) and ref_lines and result_lines:
         def _ck(s):
             for tok in s.split():
                 if tok.startswith("checksum="):
                     return tok
             return None
         result_ok = _ck(ref_lines[0]) is not None and _ck(ref_lines[0]) == _ck(result_lines[0])
-    elif w == "W2":
+    elif w.startswith("SVD") and ref_lines and result_lines:
+        result_ok = ref_lines[0].strip() == result_lines[0].strip()
+    elif w in ("W2", "W2S"):
         result_ok = len(result_lines) == 4 and sorted(result_lines) == sorted(ref_lines)
-    elif w == "W3" and ref_lines and result_lines:
+    elif w in ("W3", "W3S") and ref_lines and result_lines:
         result_ok = ref_lines[0].strip() == result_lines[0].strip()
         if not result_ok and env["PYRUN_SYSTEM"] == "ssh":
             # workloads.md: the ssh port trains disjoint tree subsets, so its

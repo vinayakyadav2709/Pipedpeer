@@ -214,6 +214,7 @@ func (pm *poolManager) planShares(ch *chunk, peers []string, includeLocal bool) 
 	if len(plan.Shares) > 0 {
 		log.Printf("[pool] plan: %s (predicted %.2fs, best single device %.2fs)",
 			describeShares(plan.Shares), plan.Makespan, plan.Alone)
+		ch.prov.notePlan(plan.Makespan, plan.Alone, len(plan.Shares))
 	}
 	return plan.Shares
 }

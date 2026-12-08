@@ -3,7 +3,7 @@
 # (workload set, systems, sizes) slice:
 #   experiment workload systems sizes repeats warmup timeout_s size_mode
 # systems: plain pipedpeer pipedpeer-headcount pipedpeer-noshim ray dask ssh
-#          pipedpeer-exact pipedpeer-fast torchrun pipedpeer-bare ray-pool
+#          pipedpeer-exact pipedpeer-fast torchrun pipedpeer-bare ray-pool pipedpeer-force
 #          (bare = `run --isolate=false`, E20; ray-pool = W1 on multiprocessing.Pool, E6)
 # sizes: comma list of N, or `scaling` = 1,2,4,8,16,24,32; plain runs only at
 #        n=1 (a higher N needs a cluster to split a run across). E8's sizes are
@@ -28,3 +28,5 @@ E14	DS10K,DS1M,DS20M	pipedpeer,ray,dask,ssh	8	5	1	900	strong
 E15	noop	pipedpeer,ray,dask	8,16,32	3	1	600	strong
 E16	lat	pipedpeer,ray,dask	8	3	1	1800	strong
 E20	SB,fileio	pipedpeer,pipedpeer-bare	1	5	1	1200	strong
+# E23 (gate accuracy) is driven by e23.sh over sets.tsv x profiles.tsv, not by run.sh;
+# its arms are plain, pipedpeer, pipedpeer-force, ray, dask (+ ray-pool on uneven x fibre x GT*).

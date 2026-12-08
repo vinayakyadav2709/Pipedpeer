@@ -138,9 +138,20 @@ func chunkDirFor(storePath string) string {
 
 // poolFramesHeader is the first line of a frames reply.
 func poolFramesHeader(n int, node string, parts []provPart) []byte {
-	recJSON, _ := json.Marshal(parts) // []provPart always marshals
-	return fmt.Appendf(nil, "{\"results_frames\": %d, \"receipt\": {\"node\": %q, \"parts\": %s}}\n",
-		n, node, recJSON)
+	return poolFramesHeaderPlan(n, node, parts, provPlan{})
+}
+
+// poolFramesHeaderPlan is poolFramesHeader with the request's split plan in
+// the receipt (plan_pred_s, plan_alone_s, plan_devices; each omitted when
+// zero, so an unplanned request reads exactly as before).
+func poolFramesHeaderPlan(n int, node string, parts []provPart, plan provPlan) []byte {
+	type receipt struct {
+		Node  string     `json:"node"`
+		Parts []provPart `json:"parts"`
+		provPlan
+	}
+	recJSON, _ := json.Marshal(receipt{Node: node, Parts: parts, provPlan: plan}) // always marshals
+	return fmt.Appendf(nil, "{\"results_frames\": %d, \"receipt\": %s}\n", n, recJSON)
 }
 
 const framesContentType = "application/vnd.pipedpeer.frames"

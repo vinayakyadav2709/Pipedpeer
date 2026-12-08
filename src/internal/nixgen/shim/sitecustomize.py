@@ -29,7 +29,7 @@ from pipedpeer_shim.core import (
     _usable_cores, _warn,
 )
 from pipedpeer_shim.stats import (
-    _add_stat, _decide, _record_local,
+    _add_stat, _decide, _gate, _record_local,
 )
 from pipedpeer_shim.numpy_ops import (
     _install_numpy,
@@ -402,18 +402,14 @@ def _install_joblib():
             pickle.dumps(_jb_share([(0, tail[0])])[0][0][1])
         except Exception:
             # A lambda or a closure: plain pickle has no name to send it by.
-            _decide("joblib", False, "the task cannot be pickled to send")
+            _decide("joblib", False, "the task cannot be pickled to send",
+                    choice="local", est_work_s=len(tail) * cost, items=len(tail))
             _offload_warn("a joblib call", "its tasks cannot be pickled to send")
             _record_local(len(tail))
             return head_results + run_local(tail)
-        if not core._FORCE and len(tail) * cost < _POOL_MIN_WORK:
-            _decide("joblib", False, "%d tasks x %.3fs = %.2fs of work, under the %.2fs worth a round trip"
-                    % (len(tail), cost, len(tail) * cost, _POOL_MIN_WORK))
+        if not _gate("joblib", len(tail), cost, _POOL_MIN_WORK, "tasks"):
             _record_local(len(tail))
             return head_results + run_local(tail)
-        _decide("joblib", True, "forced" if core._FORCE else
-                "%d tasks x %.3fs = %.2fs of work, over the %.2fs worth a round trip"
-                % (len(tail), cost, len(tail) * cost, _POOL_MIN_WORK))
         _log("joblib: %d tasks, %.3fs each; racing this machine against the cluster"
              % (len(tail), cost))
         return head_results + _race_items(

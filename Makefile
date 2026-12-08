@@ -47,6 +47,7 @@ campaign-test:
 
 campaign-test-files:
 	bash scripts/campaign/test/run_all_test.sh
+	bash scripts/campaign/test/gcp_test.sh
 	bash scripts/campaign/test/lib_test.sh
 	bash scripts/campaign/test/inventory_test.sh
 	bash scripts/campaign/test/cluster_test.sh
@@ -55,6 +56,7 @@ campaign-test-files:
 	bash scripts/campaign/test/metrics_test.sh
 	bash scripts/campaign/test/upload_test.sh
 	bash scripts/campaign/test/run_test.sh
+	bash scripts/campaign/test/e23_test.sh
 	bash scripts/campaign/test/calibrate_test.sh
 	bash scripts/campaign/test/stage_test.sh
 	bash scripts/campaign/test/exp_test.sh
@@ -75,7 +77,7 @@ campaign-test-files:
 	bash scripts/campaign/test/cluster_cpus_test.sh
 	bash scripts/campaign/test/preflight_test.sh
 	bash scripts/campaign/test/wipe_test.sh
-	python3 -m pytest -q scripts/campaign/test/test_analyse.py scripts/campaign/test/test_analyse_sweeps.py scripts/campaign/test/test_sweep.py scripts/campaign/test/test_cpu_sampler.py
+	python3 -m pytest -q scripts/campaign/test/test_analyse.py scripts/campaign/test/test_analyse_sweeps.py scripts/campaign/test/test_sweep.py scripts/campaign/test/test_cpu_sampler.py scripts/campaign/test/test_analyse_gate.py
 
 lab-up:
 	./scripts/lab-up.sh

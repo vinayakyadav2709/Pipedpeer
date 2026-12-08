@@ -8,7 +8,7 @@ from pipedpeer_shim.core import (
     _TOKEN, _log, _offload_warn, _spill_min,
 )
 from pipedpeer_shim.stats import (
-    _WHY, _decide,
+    _WHY, _decide_cost, _why_reset,
 )
 from pipedpeer_shim.transfer import (
     _BW_CACHE, _BW_TTL, _pool_required, _pool_send, _pool_send_within,
@@ -299,11 +299,10 @@ def _numpy_should_offload(nbytes, flops_per_byte, round_trip, split,
                           flops_per_sec, working_set=0, op="numpy"):
     """_numpy_offload_why, with its decision recorded in the receipt when the
     work was big enough to be considered at all."""
-    _WHY["v"] = ""
+    _why_reset()
     r = _numpy_offload_why(nbytes, flops_per_byte, round_trip, split,
                            flops_per_sec, working_set)
-    if _WHY["v"]:
-        _decide(op, r, _WHY["v"], nbytes)
+    _decide_cost(op, r, nbytes)
     return r
 
 
@@ -323,7 +322,15 @@ def _numpy_offload_why(nbytes, flops_per_byte, round_trip, split,
     K = int(core._NUM_SHARDS)
     if K < 2:
         _offload_warn("distributed work", "no other machine is in the cluster")
-    if K < 2 or nbytes < _spill_min():
+    if K < 2:
+        return False
+    # The work as seconds here, and the size floor in the same unit: what an
+    # op at the floor's size would take here.
+    _WHY["est"] = nbytes * flops_per_byte / flops_per_sec
+    if nbytes < _spill_min():
+        _WHY["thr"] = _spill_min() * flops_per_byte / flops_per_sec
+        _WHY["floor"] = True
+        _WHY["v"] = "%.1f MB is under the %.0f MB size floor" % (nbytes / 1e6, _spill_min() / 1e6)
         return False
     if core._FORCE:
         _WHY["v"] = "forced (PIPEDPEER_DISTRIBUTE=force)"
@@ -408,8 +415,10 @@ def _offload_wins(nbytes, flops_per_byte, round_trip, split, flops_per_sec, K, b
         # here. Charging the remote compute against it as well made this
         # condition unsatisfiable - est_remote equals est_local on a cluster
         # of like machines, so it read "transfer + local < half of local".
+        _WHY["est"], _WHY["thr"] = est_local, 2 * est_transfer
         return est_transfer < est_local * 0.5
     est_remote = (nbytes * flops_per_byte / remote_flops_per_sec) / K * 1.3
     _WHY["v"] = ("here ~%.2fs, there ~%.2fs transfer + %.2fs compute on %d nodes"
                  % (est_local, est_transfer, est_remote, K))
+    _WHY["est"], _WHY["thr"] = est_local, est_transfer + est_remote
     return est_local > est_transfer + est_remote

@@ -23,6 +23,11 @@ are fixed for the whole campaign and come from `results/lab/sizes.env`
 | noop | `noop_map.py` | raw unbatched task submission throughput | `NOOP-OK items=%d seconds=%.4f tasks_per_s=%.4f` |
 | lat | `lat_map.py` | round-trip task dispatch latency (p50, p90, p99) | `LAT-OK n=%d p50_ms=%.4f p90_ms=%.4f p99_ms=%.4f` |
 | fileio | `fileio.py` | filesystem write, fsync, read, delete for sandbox I/O overhead | `FILEIO-OK files=%d bytes=%d seconds=%.4f` |
+| `GT{g}_{s}` (E23) | `sweep_map.py` | gate grid: grain g ms per item, about s seconds on the submitter alone (items = s × 1000 × `BENCH_PROCS` / g; g in 5, 50, 500, s in 2, 10, 60) | `SWEEP-OK items=%d seconds=%.4f checksum=%.6f` |
+| GP1M_10, GP20M_10 (E23) | `sweep_map.py` | gate payload points: 1 MB / 20 MB per item, about 10 s local; items capped so the driver builds at most `GP_MAX_BYTES` (1.2 GB) of payload, grain raised to keep 10 s | `SWEEP-OK items=%d seconds=%.4f checksum=%.6f` |
+| A821 (E23) | `sweep_map.py` | the 8:2:1 case's analogue: 48 items of 48 ms | `SWEEP-OK items=%d seconds=%.4f checksum=%.6f` |
+| W2S, W3S (E23) | as W2, W3 | W2 and W3 at a fifth of their calibrated size | as W2, W3 |
+| SVD_S, SVD_L (E23) | `svd.py` | one numpy SVD of an n × n matrix (`BENCH_SVD_N`: `SVD_N_S`, default 2000; `SVD_N_L`, default 4000) | `SVD-OK n=%d sigma=%.6f` |
 
 ## Sizes
 
@@ -61,7 +66,9 @@ The runner exports them as the workload scripts' own environment variables
 | EL | — | E19 | E19 | E19 | — | — | — |
 
 `torchrun` runs T1 only (E8, `baselines/t1_torchrun.sh`).
-`ray-pool` runs W1 only (E6, `baselines/w1_ray_pool.py`).
+`ray-pool` runs W1 (E6, `baselines/w1_ray_pool.py`) and E23's GT points on the uneven set over the fibre profile (`baselines/sweep_ray_pool.py`).
+`pipedpeer-force` (E23) is `pipedpeer run --distribute force`: the shim's local-or-spread gates are skipped.
+E23 (`scripts/campaign/e23.sh`) runs every GT, GP, A821, W2S, W3S, W2 and W3 point on plain, pipedpeer, pipedpeer-force, ray and dask, and the SVD points on plain, pipedpeer and pipedpeer-force only (no numpy port).
 `pipedpeer-bare` runs with container isolation disabled (`--isolate=false`).
 `pipedpeer` on `noop` and `lat` runs with `--distribute force` to ensure work leaves the node.
 
@@ -98,6 +105,9 @@ N=1 output; sizes without one compare against the majority across systems,
 | W1, idle | the `checksum=` field equals the reference exactly |
 | W2 | all four result lines exact |
 | W3 | `accuracy:` exact; the ssh port within \|Δ\| ≤ 0.005 (disjoint tree subsets) |
+| GT*, GP*, A821 | the `checksum=` field equals the reference exactly |
+| W2S, W3S | as W2, W3 |
+| SVD_S, SVD_L | the `SVD-OK` line exact |
 | T1 | `final loss` within 1% (relative) of the one-rank run |
 | trivial | `TRIVIAL-OK` present |
 | TS*, DS*, SB | `checksum=` field equals the reference exactly (or majority) |

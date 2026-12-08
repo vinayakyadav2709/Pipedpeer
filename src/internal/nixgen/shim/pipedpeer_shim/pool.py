@@ -8,7 +8,7 @@ from pipedpeer_shim.core import (
     _BatchResult, _OFFLOAD_HERE, _POOL_MIN_WORK, _SubmitBatcher, _cluster_ready, _log, _offload_warn,
 )
 from pipedpeer_shim.stats import (
-    _STATS, _STATS_LOCK, _add_stat, _decide, _record, _record_local,
+    _STATS, _STATS_LOCK, _add_stat, _decide, _gate, _record, _record_local,
 )
 from pipedpeer_shim.transfer import (
     _dumps, _loads, _pool_required, _pool_send,
@@ -65,6 +65,7 @@ class _ClusterPool:
         self._measure_items = 4
         self._spilled = False
         self._said_small = False
+        self._said_alone = False
         self._threads = None
         self._batcher = None
         atexit.register(self.close)
@@ -192,10 +193,16 @@ class _ClusterPool:
             # --offload: no measuring head on this machine; all of it ships.
             payload = _func_payload(func) or _func_pickle(func)
             if payload is not None:
-                _decide("pool.map", True, "--offload keeps this machine's share at 0")
+                _decide("pool.map", True, "--offload keeps this machine's share at 0",
+                        choice="forced", items=len(items))
                 return self._race(func, items, starmap, 0, payload, catch)
             _offload_warn("a pool.map", "its function cannot be sent, by source or by value")
         if not self._remote:
+            if items and not self._said_alone:
+                # Once per pool, like the small-map line below.
+                self._said_alone = True
+                _decide("pool.map", False, "no other machine is ready to take work",
+                        choice="local", items=len(items))
             return self._local(func, items, starmap, catch)
         if len(items) <= self._measure_items:
             # Too few items to measure. Forced, they still ship: nothing is
@@ -205,9 +212,10 @@ class _ClusterPool:
             if core._FORCE and items:
                 payload = _func_payload(func) or _func_pickle(func)
                 if payload is not None:
-                    _decide("pool.map", True, "forced")
+                    _decide("pool.map", True, "forced", choice="forced", items=len(items))
                     return self._race(func, items, starmap, 0, payload, catch, offload=True)
-                _decide("pool.map", False, "forced, but the function cannot be sent, by source or by value")
+                _decide("pool.map", False, "forced, but the function cannot be sent, by source or by value",
+                        choice="local", items=len(items))
                 _record("pool", len(items), False, "unshippable")
                 _log("kernel %r cannot ship at all, by source or by value; "
                      "staying local" % getattr(func, "__name__", "?"))
@@ -216,7 +224,7 @@ class _ClusterPool:
                 # and a loop of small maps would use them all up.
                 self._said_small = True
                 _decide("pool.map", False, "too few items to measure (%d or fewer stay local)"
-                        % self._measure_items)
+                        % self._measure_items, choice="local", items=len(items))
             return self._local(func, items, starmap, catch)
         # Measure the first few locally, then decide whether to spill the rest.
         # The batch is as wide as the pool: measuring four items on a twenty
@@ -233,20 +241,16 @@ class _ClusterPool:
             _log("kernel %r has no source to send; shipping it by value"
                  % getattr(func, "__name__", "?"))
         if payload is None:
-            _decide("pool.map", False, "the function cannot be sent, by source or by value")
+            _decide("pool.map", False, "the function cannot be sent, by source or by value",
+                    choice="local", est_work_s=len(tail) * cost, items=len(tail))
             _record("pool", len(tail), False, "unshippable")
             _log("kernel %r cannot ship at all, by source or by value; "
                  "staying local" % getattr(func, "__name__", "?"))
             return head_results + self._local(func, tail, starmap, catch)
-        if not core._FORCE and len(tail) * cost < _POOL_MIN_WORK:
+        if not _gate("pool.map", len(tail), cost, _POOL_MIN_WORK):
             _log("tail is %.2fs of work, below the %.2fs dispatch floor; staying local"
                  % (len(tail) * cost, _POOL_MIN_WORK))
-            _decide("pool.map", False, "%d items x %.3fs = %.2fs of work, under the %.2fs worth a round trip"
-                    % (len(tail), cost, len(tail) * cost, _POOL_MIN_WORK))
             return head_results + self._local(func, tail, starmap, catch)
-        _decide("pool.map", True, "forced" if core._FORCE else
-                "%d items x %.3fs = %.2fs of work, over the %.2fs worth a round trip"
-                % (len(tail), cost, len(tail) * cost, _POOL_MIN_WORK))
         return head_results + self._race(func, tail, starmap, cost, payload, catch)
 
     def _local_ctx(self, func):

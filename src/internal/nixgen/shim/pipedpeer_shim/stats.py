@@ -3,7 +3,7 @@ import atexit
 import os
 import threading
 
-from pipedpeer_shim import record
+from pipedpeer_shim import core, record
 from pipedpeer_shim.core import (
     _log,
 )
@@ -100,6 +100,13 @@ def _record(kind, items, ok, error="", ms=0.0, receipt=None):
             entry["ran_on_origin"] = here
             if receipt:
                 entry["via"] = receipt.get("node", "")
+                # The daemon's split plan for this chunk: predicted makespan,
+                # best single device, devices admitted. An older daemon, a
+                # headcount split or a chunk with no peer sends none, and the
+                # entry then has no plan key at all rather than a zero.
+                for k in _PLAN_KEYS:
+                    if receipt.get(k):
+                        entry[k] = receipt[k]
             if by_peer:
                 entry["peers"] = by_peer
         _STATS["parts"].append(entry)
@@ -111,18 +118,75 @@ def _record(kind, items, ok, error="", ms=0.0, receipt=None):
 # have spread out stayed home. Capped: a loop calling np.dot a million times
 # must not grow the receipt without bound.
 _MAX_DECISIONS = 100
-_WHY = {"v": ""}
+# The cost models' reasons (v) and, beside them, the numbers they compared:
+# est (seconds of work here) and thr (seconds the other way, or the floor's
+# equivalent in seconds); floor marks a "too small to consider" answer.
+_WHY = {"v": "", "est": None, "thr": None, "floor": False}
+_PLAN_KEYS = ("plan_pred_s", "plan_alone_s", "plan_devices")
+# Ops already said to be under the size floor: said once per op, as a loop of
+# small numpy calls must not fill the capped decision list.
+_SAID_FLOOR = set()
 
 
-def _decide(op, shipped, why, nbytes=0):
+def _decide(op, shipped, why, nbytes=0, choice=None, est_work_s=None,
+            threshold_s=None, items=None):
+    """One gate decision for the receipt. choice is "local", "distributed"
+    or "forced" (the gate was skipped); by default it follows shipped.
+    est_work_s, threshold_s and items are written only when known."""
+    if choice is None:
+        choice = "distributed" if shipped else "local"
+    d = {"op": op, "shipped": bool(shipped), "why": why,
+         "mb": round(nbytes / 1e6, 1), "choice": choice}
+    if est_work_s is not None:
+        d["est_work_s"] = float("%.6g" % est_work_s)
+    if threshold_s is not None:
+        d["threshold_s"] = float("%.6g" % threshold_s)
+    if items is not None:
+        d["items"] = int(items)
     with _STATS_LOCK:
         _claim_receipt()
         if len(_STATS["decisions"]) >= _MAX_DECISIONS:
             _STATS["decisions_dropped"] += 1
             return
-        _STATS["decisions"].append({
-            "op": op, "shipped": bool(shipped), "why": why,
-            "mb": round(nbytes / 1e6, 1)})
+        _STATS["decisions"].append(d)
+
+
+def _gate(op, n, cost, floor, noun="items"):
+    """The work gate Pool.map and joblib share: ship n units of cost seconds
+    each when their total is over floor seconds, or always when forced.
+    Records the decision; returns whether to ship."""
+    est = n * cost
+    if not core._FORCE and est < floor:
+        _decide(op, False, "%d %s x %.3fs = %.2fs of work, under the %.2fs worth a round trip"
+                % (n, noun, cost, est, floor), choice="local",
+                est_work_s=est, threshold_s=floor, items=n)
+        return False
+    _decide(op, True, "forced" if core._FORCE else
+            "%d %s x %.3fs = %.2fs of work, over the %.2fs worth a round trip"
+            % (n, noun, cost, est, floor),
+            choice="forced" if core._FORCE else "distributed",
+            est_work_s=est, threshold_s=floor, items=n)
+    return True
+
+
+def _why_reset():
+    _WHY.update(v="", est=None, thr=None, floor=False)
+
+
+def _decide_cost(op, shipped, nbytes):
+    """Record a numpy/pandas cost-model answer from _WHY, when the model got
+    far enough to have one. Under-the-floor answers are said once per op."""
+    if not _WHY["v"]:
+        return
+    if _WHY["floor"]:
+        with _STATS_LOCK:
+            if op in _SAID_FLOOR:
+                return
+            _SAID_FLOOR.add(op)
+    _decide(op, shipped, _WHY["v"], nbytes,
+            choice=("forced" if shipped and core._FORCE else
+                    "distributed" if shipped else "local"),
+            est_work_s=_WHY["est"], threshold_s=_WHY["thr"])
 
 
 def _add_stat(key, n):

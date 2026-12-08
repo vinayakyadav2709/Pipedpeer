@@ -13,7 +13,7 @@ from pipedpeer_shim.core import (
     _OFFLOAD, _SUBMITTER, _SUBMITTER_NODE, _TOKEN, _log, _offload_warn, _spill_min,
 )
 from pipedpeer_shim.stats import (
-    _WHY, _decide,
+    _WHY, _decide_cost, _why_reset,
 )
 
 try:
@@ -72,10 +72,9 @@ def _daemon_open(req, timeout, opener=None):
 def _should_spill(nbytes, flops_per_byte, op="pandas"):
     """_should_spill_why, with its decision recorded in the receipt when the
     work was big enough to be considered at all."""
-    _WHY["v"] = ""
+    _why_reset()
     r = _should_spill_why(nbytes, flops_per_byte)
-    if _WHY["v"]:
-        _decide(op, r, _WHY["v"], nbytes)
+    _decide_cost(op, r, nbytes)
     return r
 
 
@@ -89,7 +88,13 @@ def _should_spill_why(nbytes, flops_per_byte):
     K = int(core._NUM_SHARDS)
     if K < 2:
         _offload_warn("distributed work", "no other machine is in the cluster")
-    if K < 2 or nbytes < _spill_min():
+    if K < 2:
+        return False
+    _WHY["est"] = nbytes * flops_per_byte / 1e9
+    if nbytes < _spill_min():
+        _WHY["thr"] = _spill_min() * flops_per_byte / 1e9
+        _WHY["floor"] = True
+        _WHY["v"] = "%.1f MB is under the %.0f MB size floor" % (nbytes / 1e6, _spill_min() / 1e6)
         return False
     if core._FORCE:
         _WHY["v"] = "forced (PIPEDPEER_DISTRIBUTE=force)"
@@ -106,6 +111,7 @@ def _should_spill_why(nbytes, flops_per_byte):
     est_remote = est_local / K * 1.3
     _WHY["v"] = ("here ~%.2fs, there ~%.2fs transfer + %.2fs compute on %d nodes"
                  % (est_local, est_transfer, est_remote, K))
+    _WHY["thr"] = est_transfer + est_remote
     return est_local > est_transfer + est_remote
 
 

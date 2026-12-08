@@ -271,7 +271,7 @@ main() {
 		else
 			printf 'dask[distributed]\n'
 		fi
-		printf 'pyarrow\n' # dask.dataframe (w2_dask.py) imports it
+		printf 'pyarrow\n' # dask.dataframe needs it; w2_dask.py now uses plain pandas, so no port imports it today
 	} >"$req"
 
 	# wheel availability; a missing pin falls back to the nearest lower one

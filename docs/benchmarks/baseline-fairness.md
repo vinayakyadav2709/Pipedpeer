@@ -45,6 +45,7 @@ cores of the larger lab configurations.
 |---|---|---|---|---|---|
 | w1_ray.py | pool_map.py (W1) | each item a `@ray.remote` task | R2, R4 | https://docs.ray.io/en/latest/ray-core/tasks.html | docs URL (old path returned 404) |
 | w1_ray_pool.py | pool_map.py (W1) | `ray.util.multiprocessing.Pool().map` (E6's labelled Pool arm) | R4 | https://docs.ray.io/en/latest/ray-more-libs/multiprocessing.html | none |
+| sweep_ray_pool.py | sweep_map.py (E23 GT points) | `ray.util.multiprocessing.Pool().map` over the unchanged items, no batching (E23's labelled least-effort Ray arm) | R4 | https://docs.ray.io/en/latest/ray-more-libs/multiprocessing.html | new for E23 |
 | w1_dask.py | pool_map.py (W1) | `client.map` per item | R2, R4, R7 | https://docs.dask.org/en/stable/scheduling.html | none |
 | w2_ray.py | pipedpeer-demo/cpu.py (W2) | score items as tasks; Mandelbrot tiles via joblib on Ray; SVD and pandas local | R2, R5, R6 | https://docs.ray.io/en/latest/ray-core/tasks.html; https://docs.ray.io/en/latest/ray-more-libs/joblib.html | docs URL (old path returned 404) |
 | w2_dask.py | pipedpeer-demo/cpu.py (W2) | score items via `client.map`; tiles via joblib on Dask; SVD and pandas local | R2, R4, R5, R6, R7 | https://docs.dask.org/en/stable/scheduling.html; https://docs.dask.org/en/stable/dataframe-best-practices.html; joblib distributed example | pandas groupby back to plain pandas: it ran `dd.from_pandas(npartitions=2)` on a 3 M-row frame that fits in RAM, against R6 and unlike the Ray port |
