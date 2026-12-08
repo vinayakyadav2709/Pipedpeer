@@ -289,6 +289,7 @@ func runDaemon(args []string) {
 			return out
 		})
 		server.SetHinter(mgr.Hint)
+		server.SetLinkRTT(mgr.LinkRTT)
 		go mgr.Run(internetCtx)
 		go func() {
 			t := time.NewTicker(rememberEvery)

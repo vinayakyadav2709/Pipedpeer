@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +32,7 @@ import (
 type rateModel struct {
 	mu     sync.Mutex
 	byPeer map[string]*peerObs
+	now    func() time.Time // time.Now; tests move it
 }
 
 // obsWindow is small on purpose. A peer's speed changes when something else
@@ -37,18 +40,39 @@ type rateModel struct {
 // machine that was fast ten minutes ago.
 const obsWindow = 8
 
+// Ageing of the in-daemon window: a sample's weight halves every
+// rateObsHalfLife and it is dropped after rateObsMaxAge, so a peer measured
+// before lunch is planned from the cross-run stats (aged on their own), not
+// from this window. rateShiftN newest samples that all sit more than
+// rateShiftRatio off the older ones' fit are a level shift: the older ones
+// go, so a few fresh samples decide after a slow spell ends.
+const (
+	rateObsHalfLife = 10 * time.Minute
+	rateObsMaxAge   = time.Hour
+	rateShiftN      = 3
+	rateShiftRatio  = 1.5
+)
+
 type obs struct {
 	items float64
 	sec   float64
 }
 
+// peerObs is a peer's window, oldest first; at[i] is when ring[i] came.
 type peerObs struct {
 	ring []obs
-	next int
+	at   []time.Time
 }
 
 func newRateModel() *rateModel {
-	return &rateModel{byPeer: map[string]*peerObs{}}
+	return &rateModel{byPeer: map[string]*peerObs{}, now: time.Now}
+}
+
+func (m *rateModel) clock() time.Time {
+	if m.now == nil {
+		return time.Now()
+	}
+	return m.now()
 }
 
 // observe records that a peer took d to handle items.
@@ -60,20 +84,40 @@ func (m *rateModel) observe(peer string, items int, d time.Duration) {
 	defer m.mu.Unlock()
 	p := m.byPeer[peer]
 	if p == nil {
-		p = &peerObs{ring: make([]obs, 0, obsWindow)}
+		p = &peerObs{}
 		m.byPeer[peer] = p
 	}
-	o := obs{items: float64(items), sec: d.Seconds()}
-	if len(p.ring) < obsWindow {
-		p.ring = append(p.ring, o)
-		return
+	p.ring = append(p.ring, obs{items: float64(items), sec: d.Seconds()})
+	p.at = append(p.at, m.clock())
+	if len(p.ring) > obsWindow {
+		p.ring, p.at = p.ring[1:], p.at[1:]
 	}
-	p.ring[p.next] = o
-	p.next = (p.next + 1) % obsWindow
+	if n := len(p.ring); n > rateShiftN {
+		old := p.ring[:n-rateShiftN]
+		rate, setup, ok := fitLine(old)
+		if ok && rate > 0 {
+			up, down := 0, 0
+			for _, o := range p.ring[n-rateShiftN:] {
+				pred := setup + o.items/rate
+				switch {
+				case o.sec > rateShiftRatio*pred:
+					up++
+				case o.sec*rateShiftRatio < pred:
+					down++
+				}
+			}
+			if up == rateShiftN || down == rateShiftN {
+				log.Printf("[pool] %s: last %d parts agree on a new speed; dropping %d older samples", peer, rateShiftN, len(old))
+				p.ring = append([]obs(nil), p.ring[n-rateShiftN:]...)
+				p.at = append([]time.Time(nil), p.at[n-rateShiftN:]...)
+			}
+		}
+	}
 }
 
 // fit returns the measured per-item rate and fixed cost for a peer, and
-// whether there is enough evidence to use them.
+// whether there is enough evidence to use them: samples weighted by age,
+// none older than rateObsMaxAge.
 func (m *rateModel) fit(peer string) (rate, setup float64, ok bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -81,7 +125,20 @@ func (m *rateModel) fit(peer string) (rate, setup float64, ok bool) {
 	if p == nil || len(p.ring) == 0 {
 		return 0, 0, false
 	}
-	return fitLine(p.ring)
+	now := m.clock()
+	newest := p.at[len(p.at)-1]
+	var os []obs
+	var ws []float64
+	for i, o := range p.ring {
+		if now.Sub(p.at[i]) > rateObsMaxAge {
+			continue
+		}
+		os = append(os, o)
+		// Relative to the newest sample, in whole seconds: parts of one
+		// burst weigh exactly 1, so a fresh window fits as it always did.
+		ws = append(ws, ageWeight(newest.Sub(p.at[i]).Truncate(time.Second), rateObsHalfLife))
+	}
+	return fitLineW(os, ws)
 }
 
 // fitLine solves sec = setup + items/rate by least squares.
@@ -92,16 +149,73 @@ func (m *rateModel) fit(peer string) (rate, setup float64, ok bool) {
 // and clamping it to zero is better than either believing it or throwing the
 // measurement away.
 func fitLine(os []obs) (rate, setup float64, ok bool) {
+	return fitLineW(os, nil)
+}
+
+// fitLineW is fitLine with a weight per observation (nil = all 1), made
+// robust: with 4 or more samples, residuals beyond 4 robust deviations
+// (1.4826 x median |residual|) get Tukey's bisquare weight, i.e. a single
+// outlier stops counting instead of dragging the line.
+func fitLineW(os []obs, ws []float64) (rate, setup float64, ok bool) {
+	rate, setup, ok = fitLineOnce(os, ws)
+	if !ok || len(os) < 4 {
+		return rate, setup, ok
+	}
+	for iter := 0; iter < 5; iter++ {
+		res := make([]float64, len(os))
+		abs := make([]float64, len(os))
+		for i, o := range os {
+			res[i] = o.sec - (setup + o.items/rate)
+			abs[i] = math.Abs(res[i])
+		}
+		sort.Float64s(abs)
+		scale := 1.4826 * abs[len(abs)/2]
+		if scale <= 1e-12 {
+			return rate, setup, ok
+		}
+		rw := make([]float64, len(os))
+		for i := range os {
+			w := 1.0
+			if ws != nil {
+				w = ws[i]
+			}
+			if u := res[i] / (4 * scale); math.Abs(u) < 1 {
+				rw[i] = w * (1 - u*u) * (1 - u*u)
+			}
+		}
+		r2, s2, ok2 := fitLineOnce(os, rw)
+		if !ok2 {
+			return rate, setup, ok
+		}
+		if math.Abs(r2-rate) <= 1e-9*rate && math.Abs(s2-setup) <= 1e-9 {
+			return r2, s2, true
+		}
+		rate, setup = r2, s2
+	}
+	return rate, setup, ok
+}
+
+// fitLineOnce is one weighted least-squares solve.
+func fitLineOnce(os []obs, ws []float64) (rate, setup float64, ok bool) {
 	if len(os) == 0 {
 		return 0, 0, false
 	}
 	var n, sx, sy, sxx, sxy float64
-	for _, o := range os {
-		n++
-		sx += o.items
-		sy += o.sec
-		sxx += o.items * o.items
-		sxy += o.items * o.sec
+	var cnt int
+	for i, o := range os {
+		w := 1.0
+		if ws != nil {
+			w = ws[i]
+		}
+		if w <= 0 {
+			continue
+		}
+		cnt++
+		n += w
+		sx += w * o.items
+		sy += w * o.sec
+		sxx += w * o.items * o.items
+		sxy += w * o.items * o.sec
 	}
 	mean := func() (float64, float64, bool) {
 		// items per second over the whole sample, treating the round trip as
@@ -111,11 +225,11 @@ func fitLine(os []obs) (rate, setup float64, ok bool) {
 		}
 		return sx / sy, 0, true
 	}
-	if n < 2 {
+	if cnt < 2 {
 		return mean()
 	}
 	denom := n*sxx - sx*sx
-	if denom == 0 { // every observation the same size: no spread to fit
+	if denom <= 1e-9*n*sxx { // every observation the same size: no spread to fit
 		return mean()
 	}
 	slope := (n*sxy - sx*sy) / denom
@@ -252,7 +366,10 @@ func (pm *poolManager) devicesFor(peers []string, fn string, includeLocal bool) 
 	devs := pm.rates.devices(nil, pm.peerCores, pm.localRate(fn), includeLocal)
 	now := time.Now()
 	for _, p := range peers {
-		rate, setup := pm.peerRate(p, fn)
+		rate, setup, measured := pm.peerRateSrc(p, fn)
+		if !measured {
+			rate *= pm.loadFactor(p, now)
+		}
 		devs = append(devs, schedule.Device{
 			ID: p, Node: p, Kind: schedule.CPU,
 			Rate: rate, SetupSec: setup + pm.book.backlog(pm.key(p), now), MemBytes: 1 << 62,
@@ -265,16 +382,64 @@ func (pm *poolManager) devicesFor(peers []string, fn string, includeLocal bool) 
 // run's measurements, else an earlier run's (poolPrior), else the core-count
 // prior rateModel.devices uses.
 func (pm *poolManager) peerRate(peer, fn string) (rate, setup float64) {
+	rate, setup, _ = pm.peerRateSrc(peer, fn)
+	return rate, setup
+}
+
+// peerRateSrc is peerRate plus whether the rate was measured in this
+// daemon's window (then it already reflects the peer's load). The order:
+// this window's fit, the cross-run stats (own, shared, scaled), the join
+// probe's capacity ratio times this node's rate, the core-count guess.
+func (pm *poolManager) peerRateSrc(peer, fn string) (rate, setup float64, measured bool) {
 	key := pm.key(peer)
 	if r, o, ok := pm.rates.fit(rateKey(key, fn)); ok {
-		return r, o
+		return r, o, true
 	}
 	if pm.priorFn != nil && fn != "" {
 		if r, o, ok := pm.priorFn(key, fn); ok && r > 0 {
-			return r, o
+			return r, o, false
 		}
 	}
-	return coresPrior(pm.peerCores(peer), pm.localRate(fn))
+	if pm.probeFn != nil {
+		if ratio, s, ok := pm.probeFn(peer, key); ok && ratio > 0 {
+			return pm.localRate(fn) * ratio, s, false
+		}
+	}
+	r, s := coresPrior(pm.peerCores(peer), pm.localRate(fn))
+	return r, s, false
+}
+
+// poolLoadFresh is how old a peer's heartbeat load may be and still shape a
+// plan. The poller refreshes it every 10 s (daemon_cmd.go), so 15 s keeps
+// the newest sample usable without trusting a missed round.
+const poolLoadFresh = 15 * time.Second
+
+// loadFactor discounts an unmeasured peer by its latest heartbeat CPU load
+// (FEAT A3). Under the kernel's fair share, a busy core gives a new worker
+// about half of itself, so the expected speed is 1 - busy/2. A stale
+// sample, or a peer already holding parts of ours (its load is then partly
+// our own work), is not discounted; racing remains the backstop.
+func (pm *poolManager) loadFactor(peer string, now time.Time) float64 {
+	if pm.loadFn == nil {
+		return 1
+	}
+	pct, at, ok := pm.loadFn(peer)
+	if !ok {
+		return 1
+	}
+	if age := now.Sub(at); age > poolLoadFresh {
+		log.Printf("[pool] load of %s is %.0fs old; not used", peer, age.Seconds())
+		return 1
+	}
+	if pm.book.held(pm.key(peer)) > 0 {
+		return 1
+	}
+	busy := math.Max(0, math.Min(1, pct/100))
+	f := 1 - busy/2
+	if f < 1 {
+		log.Printf("[pool] %s is %.0f%% busy: planning it at %.2fx", peer, pct, f)
+	}
+	return f
 }
 
 // expectedSec predicts how long n items of fn take on peer ("" = this node),

@@ -26,6 +26,7 @@ func resetLinks(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	links.Lock()
 	links.m = map[string]*peerLink{}
+	links.byAddr = map[string]string{}
 	links.Unlock()
 }
 
@@ -175,11 +176,11 @@ func TestLinkSpeedEWMA(t *testing.T) {
 		t.Fatal("a tiny transfer counted as a link sample")
 	}
 	observeLink("p", 10<<20, time.Second)
-	observeLink("p", 20<<20, time.Second)
+	observeLink("p", 10<<20, time.Second)
 	b, ok := linkSpeed("p")
-	want := 0.3*float64(20<<20) + 0.7*float64(10<<20)
+	want := float64(10 << 20)
 	if !ok || b < want*0.99 || b > want*1.01 {
-		t.Fatalf("ewma %v, want %v", b, want)
+		t.Fatalf("speed %v, want %v", b, want)
 	}
 	observeLink("q", 1<<20, time.Second)
 	if sum, _ := clusterLinkSpeed(); sum < b+float64(1<<20)-1 {

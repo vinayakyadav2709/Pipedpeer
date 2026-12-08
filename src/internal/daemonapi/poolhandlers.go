@@ -38,8 +38,8 @@ func (s *Server) handlePoolStats(w http.ResponseWriter, r *http.Request) {
 	for k, v := range s.pool.stats.snapshot() {
 		out[k] = v
 	}
-	if bw, ok := clusterLinkSpeed(); ok {
-		out["link_bytes_per_sec"] = int64(bw)
+	for k, v := range linkStatsFields() {
+		out[k] = v
 	}
 	if store := r.URL.Query().Get("store"); store != "" {
 		for k, v := range s.pool.pacing(store, s.poolSubmitter(r)) {
@@ -436,15 +436,19 @@ func (pm *poolManager) postPeer(ctx context.Context, peer string, raw []byte, hd
 		if ce != "" {
 			req.Header.Set("Content-Encoding", ce)
 		}
+		done := beginSend(key)
 		resp, err := client.Do(req)
 		if err != nil {
+			done()
 			return 0, "", nil, err
 		}
 		body, err = timedRead(key, resp.Body, resp.ContentLength)
 		resp.Body.Close()
+		done()
 		if err != nil {
 			return 0, "", nil, fmt.Errorf("reading reply: %w", err)
 		}
+		ensureRTT(peer, key)
 		if sha, miss := missingGlobalsIn(resp.StatusCode, body); miss && attempt == 0 {
 			forgetPeerGlobals(key, sha) // logs the resend
 			continue

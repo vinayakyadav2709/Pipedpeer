@@ -100,8 +100,14 @@ func (s *Server) broadcastClosure(storePath string) []string {
 		// persisted from a previous run, so both the submitter and the
 		// operator can see a healthy cluster while this map is still empty —
 		// and the closure then reaches nobody. Poll once, synchronously,
-		// rather than silently declining to broadcast.
-		s.pollAllNodes()
+		// rather than silently declining to broadcast: the peers the node
+		// store names first (milliseconds), and the full cycle, whose LAN
+		// discovery listens for a fixed second, only when none of them
+		// answers. Running the full cycle here cost every first run after
+		// a restart that second (docs/benchmarks/run-overhead.md).
+		if s.pollKnownNodes() == 0 {
+			s.pollAllNodes()
+		}
 		targets, known = s.healthyPeers()
 	}
 	// A pool-only phone runs chunks on its host python and has no Nix to

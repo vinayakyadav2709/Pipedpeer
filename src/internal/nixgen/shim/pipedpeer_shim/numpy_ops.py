@@ -371,13 +371,15 @@ def _numpy_offload_why(nbytes, flops_per_byte, round_trip, split,
         _WHY["v"] += " (even on a 10 Gbit/s link)"
         return False
     bw = transfer._measure_bandwidth()
+    _WHY["link"] = transfer._link_fields()
     if not bw:
         _WHY["v"] = "could not measure the link to the cluster"
         return False
     if not split:
         bw = _per_peer_bw(bw)
     return _offload_wins(nbytes, flops_per_byte, round_trip, split,
-                         flops_per_sec, K, bw, remote_flops)
+                         flops_per_sec, K, bw, remote_flops,
+                         rtt=transfer._link_rtt())
 
 
 def _per_peer_bw(bw):
@@ -396,8 +398,9 @@ _OPTIMISTIC_BW = 1.25e9
 
 
 def _offload_wins(nbytes, flops_per_byte, round_trip, split, flops_per_sec, K, bw,
-                  remote_flops_per_sec=None):
-    """Whether offloading beats local at this bandwidth.
+                  remote_flops_per_sec=None, rtt=0.0):
+    """Whether offloading beats local at this bandwidth and round-trip time
+    (rtt: seconds of one request/reply exchange, 0 when unmeasured).
 
     Local and remote are priced separately: the same work runs at this
     machine's rate here and at the peer's rate there, and on a cluster with an
@@ -406,8 +409,9 @@ def _offload_wins(nbytes, flops_per_byte, round_trip, split, flops_per_sec, K, b
     if remote_flops_per_sec is None or remote_flops_per_sec <= 0:
         remote_flops_per_sec = flops_per_sec
     est_local = nbytes * flops_per_byte / flops_per_sec
-    est_transfer = nbytes * round_trip / bw
-    _WHY["v"] = "here ~%.2fs, transfer ~%.2fs" % (est_local, est_transfer)
+    est_transfer = nbytes * round_trip / bw + rtt
+    _WHY["v"] = "here ~%.2fs, transfer ~%.2fs%s" % (est_local, est_transfer,
+                                                    transfer._rtt_note(rtt))
     if not split:
         # Single-worker offload (svd, eig) is not a race against local: it
         # relocates the work so a weak orchestrator is freed entirely, and is
@@ -418,7 +422,7 @@ def _offload_wins(nbytes, flops_per_byte, round_trip, split, flops_per_sec, K, b
         _WHY["est"], _WHY["thr"] = est_local, 2 * est_transfer
         return est_transfer < est_local * 0.5
     est_remote = (nbytes * flops_per_byte / remote_flops_per_sec) / K * 1.3
-    _WHY["v"] = ("here ~%.2fs, there ~%.2fs transfer + %.2fs compute on %d nodes"
-                 % (est_local, est_transfer, est_remote, K))
+    _WHY["v"] = ("here ~%.2fs, there ~%.2fs transfer%s + %.2fs compute on %d nodes"
+                 % (est_local, est_transfer, transfer._rtt_note(rtt), est_remote, K))
     _WHY["est"], _WHY["thr"] = est_local, est_transfer + est_remote
     return est_local > est_transfer + est_remote

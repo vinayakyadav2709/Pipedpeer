@@ -72,6 +72,7 @@ def _record(kind, items, ok, error="", ms=0.0, receipt=None):
     here = 0
     where_n = {}
     by_peer = {}
+    link_of = {}
     for p in (receipt or {}).get("parts", []):
         w = str(p.get("where", "")) or "local"
         n = int(p.get("items", 0))
@@ -79,6 +80,10 @@ def _record(kind, items, ok, error="", ms=0.0, receipt=None):
         if w.startswith("peer:"):
             elsewhere += n
             by_peer[w[5:]] = by_peer.get(w[5:], 0) + n
+            # The daemon's view of that peer's link (RTT, bandwidth and
+            # their deviations) when it had one; the last part's wins.
+            if isinstance(p.get("link"), dict) and p["link"]:
+                link_of[w[5:]] = p["link"]
         else:
             here += n
     with _STATS_LOCK:
@@ -109,6 +114,8 @@ def _record(kind, items, ok, error="", ms=0.0, receipt=None):
                         entry[k] = receipt[k]
             if by_peer:
                 entry["peers"] = by_peer
+            if link_of:
+                entry["links"] = link_of
         _STATS["parts"].append(entry)
 
 
@@ -121,7 +128,7 @@ _MAX_DECISIONS = 100
 # The cost models' reasons (v) and, beside them, the numbers they compared:
 # est (seconds of work here) and thr (seconds the other way, or the floor's
 # equivalent in seconds); floor marks a "too small to consider" answer.
-_WHY = {"v": "", "est": None, "thr": None, "floor": False}
+_WHY = {"v": "", "est": None, "thr": None, "floor": False, "link": None}
 _PLAN_KEYS = ("plan_pred_s", "plan_alone_s", "plan_devices")
 # Ops already said to be under the size floor: said once per op, as a loop of
 # small numpy calls must not fill the capped decision list.
@@ -129,10 +136,11 @@ _SAID_FLOOR = set()
 
 
 def _decide(op, shipped, why, nbytes=0, choice=None, est_work_s=None,
-            threshold_s=None, items=None):
+            threshold_s=None, items=None, link=None):
     """One gate decision for the receipt. choice is "local", "distributed"
     or "forced" (the gate was skipped); by default it follows shipped.
-    est_work_s, threshold_s and items are written only when known."""
+    est_work_s, threshold_s and items are written only when known; link
+    (rtt_ms, rtt_dev_ms, bw_bps, bw_dev_bps) holds only the known fields."""
     if choice is None:
         choice = "distributed" if shipped else "local"
     d = {"op": op, "shipped": bool(shipped), "why": why,
@@ -143,6 +151,8 @@ def _decide(op, shipped, why, nbytes=0, choice=None, est_work_s=None,
         d["threshold_s"] = float("%.6g" % threshold_s)
     if items is not None:
         d["items"] = int(items)
+    if link:
+        d.update(link)
     with _STATS_LOCK:
         _claim_receipt()
         if len(_STATS["decisions"]) >= _MAX_DECISIONS:
@@ -170,7 +180,7 @@ def _gate(op, n, cost, floor, noun="items"):
 
 
 def _why_reset():
-    _WHY.update(v="", est=None, thr=None, floor=False)
+    _WHY.update(v="", est=None, thr=None, floor=False, link=None)
 
 
 def _decide_cost(op, shipped, nbytes):
@@ -186,7 +196,7 @@ def _decide_cost(op, shipped, nbytes):
     _decide(op, shipped, _WHY["v"], nbytes,
             choice=("forced" if shipped and core._FORCE else
                     "distributed" if shipped else "local"),
-            est_work_s=_WHY["est"], threshold_s=_WHY["thr"])
+            est_work_s=_WHY["est"], threshold_s=_WHY["thr"], link=_WHY["link"])
 
 
 def _add_stat(key, n):

@@ -231,7 +231,12 @@ type poolManager struct {
 	// keyed by node id and function fingerprint. Nil in bare tests.
 	priorFn   func(node, fn string) (itemsPerSec, overheadSec float64, ok bool)
 	observeFn func(node, fn string, items int, computeSec, elapsedSec float64)
-	bindOnce  sync.Once
+	// probeFn is the join probe's prior for an unmeasured peer (poolprobe.go):
+	// its capacity over this node's and its fixed seconds per request.
+	probeFn func(peer, key string) (ratio, setupSec float64, ok bool)
+	// loadFn is a peer's latest heartbeat CPU percent and when it was read.
+	loadFn   func(peer string) (cpuPercent float64, at time.Time, ok bool)
+	bindOnce sync.Once
 
 	// book is what every node holds right now: the per-node depth gate and
 	// the backlog the split counts.
@@ -299,6 +304,19 @@ func (s *Server) bindPool() {
 		s.pool.selfID = s.nodeID
 		s.pool.priorFn = s.poolPrior
 		s.pool.observeFn = s.poolObserve
+		if s.pool.coresFn != nil { // spill on: peers are planned
+			s.pool.probeFn = s.poolProbeRatio
+		}
+		s.pool.loadFn = func(peer string) (float64, time.Time, bool) {
+			s.peersMu.RLock()
+			defer s.peersMu.RUnlock()
+			for addr, ph := range s.peerHealths {
+				if (addr == peer || fmt.Sprintf("%s:%d", ph.Host, ph.Port) == peer) && !ph.LoadAt.IsZero() {
+					return ph.CPUPercent, ph.LoadAt, true
+				}
+			}
+			return 0, time.Time{}, false
+		}
 		s.pool.nodeFn = func(peer string) string {
 			s.peersMu.RLock()
 			defer s.peersMu.RUnlock()
@@ -412,15 +430,20 @@ type provPart struct {
 	Items int           `json:"items"`
 	Ms    int64         `json:"ms"`
 	Steps []runrec.Step `json:"steps,omitempty"`
+	// Link: the peer's link when this part was recorded (RTT, bandwidth and
+	// their deviations, poollink.go); absent for local work or an unmeasured
+	// link. Additive.
+	Link *linkReport `json:"link,omitempty"`
 }
 
 func (p *provenance) record(where string, items int, ms int64, steps ...runrec.Step) {
 	if p == nil {
 		return
 	}
+	link := linkReportFor(where)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.parts = append(p.parts, provPart{Where: where, Items: items, Ms: ms, Steps: steps})
+	p.parts = append(p.parts, provPart{Where: where, Items: items, Ms: ms, Steps: steps, Link: link})
 }
 
 func (p *provenance) snapshot() []provPart {

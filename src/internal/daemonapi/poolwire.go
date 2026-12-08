@@ -164,8 +164,9 @@ const framesContentType = "application/vnd.pipedpeer.frames"
 //     carry only its sha256 and the peer reads it from its own cache;
 //   - the whole body becomes one zstd stream when a sample says it shrinks
 //     and the link is slow enough for that to pay (Dask's sample test, R9 a1);
-//   - the bytes/s every real transfer achieved feed a per-peer EWMA, which
-//     replaces the shim's 64 MB probe (R9 a4).
+//   - the bytes/s every real transfer achieved feed a per-peer estimate
+//     (mean and spread, aged by time: poollink.go), which replaces the shim's
+//     64 MB probe (R9 a4).
 // Everything is additive on the wire (ADR-0006): an older peer never sees a
 // hash-only body or a zstd one unless it was sent by a build that knows it.
 
@@ -181,23 +182,27 @@ const (
 	globalsCacheMax = 2 << 30
 	// heldPerPeer bounds how many hashes the origin remembers per peer.
 	heldPerPeer = 64
-	// linkFresh is how long a link sample stays believable: Wi-Fi moves.
-	linkFresh = 15 * time.Minute
-	linkEWMA  = 0.3
 	// linkMinSample: smaller transfers measure latency, not bandwidth.
 	linkMinSample = 256 << 10
 )
 
 type peerLink struct {
-	bps  float64
-	at   time.Time
+	bw   robustEst            // bytes/s of transfers >= linkMinSample
+	rtt  robustEst            // seconds, from HTTP pings (no QUIC connection)
+	addr string               // the peer's address, for the RTT hook and pings
 	held map[string]time.Time // globals sha256 -> when sent
+
+	pinging    bool      // a ping round is in flight
+	pingAt     time.Time // when the last ping round started
+	saidNoQUIC bool      // the ping fallback was logged for this peer
+	sending    int       // pool requests to this peer in flight; no ping meanwhile
 }
 
 var links = struct {
 	sync.Mutex
-	m map[string]*peerLink
-}{m: map[string]*peerLink{}}
+	m      map[string]*peerLink
+	byAddr map[string]string // peer address -> measurement key
+}{m: map[string]*peerLink{}, byAddr: map[string]string{}}
 
 func linkFor(peerKey string) *peerLink {
 	l := links.m[peerKey]

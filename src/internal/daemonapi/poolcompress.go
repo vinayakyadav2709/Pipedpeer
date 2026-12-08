@@ -91,24 +91,19 @@ func zstdDecoder() *zstd.Decoder {
 	return decoder
 }
 
-// observeLink feeds one real transfer on the link to a peer into its EWMA:
-// bytes that crossed and the time they took. U18 calls it through timedRead
-// for replies, and for requests with (time to response headers - the peer's
-// reported compute). Small transfers measure latency and are ignored.
+// observeLink feeds one real transfer on the link to a peer into its
+// bandwidth estimate: bytes that crossed and the time they took. U18 calls it
+// through timedRead for replies. A transfer under linkMinSample measures
+// latency, not bandwidth: it only marks the link as in use, so its RTT
+// (QUIC's own, or a ping) is reported beside it.
 func observeLink(peerKey string, n int64, d time.Duration) {
-	if n < linkMinSample || d <= 0 {
-		return
-	}
-	bps := float64(n) / d.Seconds()
 	links.Lock()
 	defer links.Unlock()
 	l := linkFor(peerKey)
-	if l.bps == 0 || time.Since(l.at) > linkFresh {
-		l.bps = bps
-	} else {
-		l.bps = linkEWMA*bps + (1-linkEWMA)*l.bps
+	if n < linkMinSample || d <= 0 {
+		return
 	}
-	l.at = time.Now()
+	l.bw.add(float64(n)/d.Seconds(), linkNow())
 }
 
 // timedRead reads a peer's reply body and records how fast it arrived.
@@ -121,28 +116,35 @@ func timedRead(peerKey string, r io.Reader, n int64) ([]byte, error) {
 	return b, err
 }
 
-// linkSpeed is the measured bytes/s on the link to a peer (EWMA of real
-// transfers); ok=false when there is no recent sample.
+// linkSpeed is the pessimistic bytes/s on the link to a peer (mean minus k
+// deviations of recent real transfers, poollink.go); ok=false when no sample
+// is younger than linkMaxAge.
 func linkSpeed(peerKey string) (bytesPerSec float64, ok bool) {
 	links.Lock()
-	defer links.Unlock()
 	l := links.m[peerKey]
-	if l == nil || l.bps == 0 || time.Since(l.at) > linkFresh {
+	var mean, dev float64
+	if l != nil {
+		mean, dev, ok = l.bw.estimate(linkNow())
+	}
+	links.Unlock()
+	if !ok {
 		return 0, false
 	}
-	return l.bps, true
+	bw, _ := linkView{BW: mean, BWDev: dev, HaveBW: true}.pessimistic(linkK())
+	return bw, true
 }
 
-// clusterLinkSpeed is the sum of every fresh per-peer speed: the aggregate
-// the shim's cost models expect (numpy_ops divides it per peer). It is the
-// additive link_bytes_per_sec field of /v1/pool/stats; ok=false omits it and
-// the shim falls back to a small probe.
+// clusterLinkSpeed is the sum of every per-peer mean speed: the aggregate the
+// shim's cost models expect (numpy_ops divides it per peer). It is the
+// link_bytes_per_sec field of /v1/pool/stats; ok=false omits it and the shim
+// falls back to a small probe.
 func clusterLinkSpeed() (bytesPerSec float64, ok bool) {
 	links.Lock()
 	defer links.Unlock()
+	now := linkNow()
 	for _, l := range links.m {
-		if l.bps > 0 && time.Since(l.at) <= linkFresh {
-			bytesPerSec += l.bps
+		if mean, _, known := l.bw.estimate(now); known {
+			bytesPerSec += mean
 			ok = true
 		}
 	}

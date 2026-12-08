@@ -118,17 +118,7 @@ func (t *peakMemTracker) peak() int64 {
 // smaps_rollup can't be read falls back to its RSS, logged once per job.
 func (t *peakMemTracker) treeMem(rootPID int32) int64 {
 	var total int64
-	seen := map[int32]bool{}
-	stack := []int32{rootPID}
-
-	for len(stack) > 0 {
-		pid := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if pid <= 0 || seen[pid] {
-			continue
-		}
-		seen[pid] = true
-
+	for _, pid := range descendants(rootPID) {
 		p, err := process.NewProcess(pid)
 		if err != nil {
 			continue // exited between the walk and the read
@@ -140,11 +130,6 @@ func (t *peakMemTracker) treeMem(rootPID int32) int64 {
 			if !t.warned {
 				t.warned = true
 				log.Warn().Err(err).Int32("pid", pid).Msg("peak memory: smaps_rollup unreadable, counting this process's RSS (shared pages may count twice)")
-			}
-		}
-		if children, err := p.Children(); err == nil {
-			for _, c := range children {
-				stack = append(stack, c.Pid)
 			}
 		}
 	}

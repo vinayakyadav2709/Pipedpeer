@@ -170,6 +170,8 @@ func (s *Server) pollOne(node nodestore.Node) (*PeerHealth, *nodestore.Node) {
 	ph.ActiveJobs = h.ActiveJobs
 	ph.AvailableMem = h.AvailableMem
 	ph.TotalCPUs = h.Load.TotalCPUs
+	ph.CPUPercent = h.Load.CPUPercent
+	ph.LoadAt = time.Now()
 	ph.ReservedMem = h.ReservedMem
 	ph.Machine = h.Capabilities[heartbeat.MachineCapability]
 	ph.ClosureFormats = h.Capabilities[heartbeat.ClosureFormatCapability]

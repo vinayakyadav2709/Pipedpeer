@@ -43,6 +43,13 @@ _LINK_TTL = 30.0
 # Fallback probe when the daemon has no transfer samples yet (R9 a4: at most
 # 8 MB; the old 64 MB probe was half a minute of a 2 MB/s link).
 _PROBE_BYTES = 8 * 1024 * 1024
+# The link as last measured: "bw" (mean bytes/s, the daemon's or the probe's),
+# "bw_dev", "rtt" and "rtt_dev" (seconds), each present only when known. The
+# daemon ages its samples (poollink.go); this copy lives as long as _BW_CACHE.
+_LINK = {}
+# Floor of the pessimistic bandwidth, as a share of the mean (poollink.go).
+_LINK_FLOOR = 0.1
+_LINK_K_SAID = []
 
 # The daemon always listens on loopback (http://127.0.0.1:<selfPort>), so its
 # requests must never be routed through an http(s)_proxy / no_proxy env proxy
@@ -103,32 +110,90 @@ def _should_spill_why(nbytes, flops_per_byte):
         _WHY["v"] = "too little compute per byte to pay for moving %.0f MB" % (nbytes / 1e6)
         return False
     bw = _measure_bandwidth()
+    _WHY["link"] = _link_fields()
     if not bw:
         _WHY["v"] = "could not measure the link to the cluster"
         return False
-    est_transfer = nbytes / bw
+    rtt = _link_rtt()
+    est_transfer = nbytes / bw + rtt
     est_local = nbytes * flops_per_byte / 1e9
     est_remote = est_local / K * 1.3
-    _WHY["v"] = ("here ~%.2fs, there ~%.2fs transfer + %.2fs compute on %d nodes"
-                 % (est_local, est_transfer, est_remote, K))
+    _WHY["v"] = ("here ~%.2fs, there ~%.2fs transfer%s + %.2fs compute on %d nodes"
+                 % (est_local, est_transfer, _rtt_note(rtt), est_remote, K))
     _WHY["thr"] = est_transfer + est_remote
     return est_local > est_transfer + est_remote
 
 
+def _link_k():
+    """PIPEDPEER_LINK_K: how many deviations the planning estimate stands off
+    the mean (bandwidth under it, RTT over it). 1 when unset or invalid."""
+    s = os.environ.get("PIPEDPEER_LINK_K", "")
+    if not s:
+        return 1.0
+    try:
+        k = float(s)
+        if k >= 0 and k != float("inf"):
+            return k
+    except ValueError:
+        pass
+    if not _LINK_K_SAID:
+        _LINK_K_SAID.append(True)
+        _log("PIPEDPEER_LINK_K=%r is not a number >= 0; using 1" % s)
+    return 1.0
+
+
+def _pessimistic_bw(bw):
+    """The bandwidth a decision plans with: k deviations under the mean, never
+    under _LINK_FLOOR of it. Without a known deviation, the mean."""
+    dev = _LINK.get("bw_dev")
+    if not bw or not dev:
+        return bw
+    return max(bw - _link_k() * dev, _LINK_FLOOR * bw)
+
+
+def _link_rtt():
+    """Seconds one request/reply exchange costs on the link: RTT plus k
+    deviations, or 0 when the daemon measured none (an older daemon)."""
+    rtt = _LINK.get("rtt")
+    if rtt is None:
+        return 0.0
+    return rtt + _link_k() * (_LINK.get("rtt_dev") or 0.0)
+
+
+def _rtt_note(rtt):
+    return " (incl. rtt %.0f ms)" % (rtt * 1e3) if rtt > 0 else ""
+
+
+def _link_fields():
+    """The link for a receipt decision: rtt_ms, rtt_dev_ms, bw_bps and
+    bw_dev_bps, each only when known."""
+    out = {}
+    if _LINK.get("rtt") is not None:
+        out["rtt_ms"] = round(_LINK["rtt"] * 1e3, 1)
+        if _LINK.get("rtt_dev") is not None:
+            out["rtt_dev_ms"] = round(_LINK["rtt_dev"] * 1e3, 1)
+    if _LINK.get("bw"):
+        out["bw_bps"] = int(_LINK["bw"])
+        if _LINK.get("bw_dev") is not None:
+            out["bw_dev_bps"] = int(_LINK["bw_dev"])
+    return out
+
+
 def _measure_bandwidth():
-    """Effective bytes/sec to the cluster (the aggregate over peers). First
-    the daemon's passive measurement of real transfers, /v1/pool/stats
-    link_bytes_per_sec, trusted for _LINK_TTL; when it has no samples, one
-    8 MB probe through the frames path, cached _BW_TTL. None on failure means
-    stay local."""
+    """Bytes/sec a decision should plan with to the cluster (the aggregate
+    over peers): the pessimistic estimate (mean minus k deviations) of the
+    daemon's passive measurement of real transfers, /v1/pool/stats
+    link_bytes_per_sec[_dev], trusted for _LINK_TTL; when it has no samples,
+    one 8 MB probe through the frames path, cached _BW_TTL. None on failure
+    means stay local."""
     now = time.monotonic()
     if _BW_CACHE["t"] is not None and now - _BW_CACHE["t"] < _BW_TTL:
-        return _BW_CACHE["bw"]
+        return _pessimistic_bw(_BW_CACHE["bw"])
     bw = _daemon_link_speed()
     if bw:
         _BW_CACHE["t"] = now - (_BW_TTL - _LINK_TTL)
         _BW_CACHE["bw"] = bw
-        return bw
+        return _pessimistic_bw(bw)
     import pickle
     try:
         blobs = [os.urandom(_PROBE_BYTES // 2) for _ in range(2)]
@@ -145,22 +210,48 @@ def _measure_bandwidth():
         bw = None
     _BW_CACHE["t"] = now
     _BW_CACHE["bw"] = bw
+    _LINK.pop("bw_dev", None)  # one probe has no spread
+    if bw:
+        _LINK["bw"] = bw
+    else:
+        _LINK.pop("bw", None)
     return bw
 
 
 def _daemon_link_speed():
-    """link_bytes_per_sec from the local daemon, or None (an older daemon, or
-    no transfer measured yet)."""
+    """Mean link_bytes_per_sec from the local daemon, or None (an older
+    daemon, or no transfer measured yet). Refreshes _LINK with every link
+    field the daemon reported (RTT too, which it knows before any large
+    transfer)."""
+    fields = _daemon_link()
+    _LINK.clear()
+    if not fields:
+        return None
+    for key, name, scale in (("link_bytes_per_sec", "bw", 1.0),
+                             ("link_bytes_per_sec_dev", "bw_dev", 1.0),
+                             ("link_rtt_us", "rtt", 1e-6),
+                             ("link_rtt_dev_us", "rtt_dev", 1e-6)):
+        v = fields.get(key)
+        if v is None:
+            continue
+        try:
+            _LINK[name] = float(v) * scale
+        except (TypeError, ValueError):
+            _log("daemon sent a bad %s (%r); ignoring it" % (key, v))
+    return _LINK.get("bw") or None
+
+
+def _daemon_link():
+    """/v1/pool/stats from the local daemon, or None when it cannot be read."""
     import json
     import urllib.request
     try:
         req = urllib.request.Request(core._URL + "/v1/pool/stats")
         with _daemon_open(req, 5) as resp:
-            v = json.loads(resp.read()).get("link_bytes_per_sec")
+            return json.loads(resp.read())
     except Exception as e:
         _log("no link speed from the daemon (%s); probing" % str(e)[:200])
         return None
-    return float(v) if v else None
 
 
 # An out-of-band pickle frame (R9 a3), read by the worker scripts in

@@ -203,6 +203,10 @@ type PeerHealth struct {
 	// Arch is the peer's nix system ("aarch64-linux"; "" from an old peer).
 	// A closure of another system cannot run there, so it is not sent one.
 	Arch string `json:"arch,omitempty"`
+	// CPUPercent is the peer's CPU busy percent from its last /health, read
+	// at LoadAt; the pool plan discounts a busy peer while it is fresh.
+	CPUPercent float64   `json:"cpu_percent,omitempty"`
+	LoadAt     time.Time `json:"-"`
 }
 
 // takesPoolWork reports whether pool spill may send this peer work: every

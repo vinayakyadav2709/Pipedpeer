@@ -2,6 +2,7 @@ package daemonapi
 
 import (
 	"fmt"
+	"maps"
 	"net"
 	"strconv"
 	"sync"
@@ -140,6 +141,9 @@ func (s *Server) StartPeerPoller(interval time.Duration) {
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		// The known peers first, so a job submitted in the first second
+		// after a restart finds them; then the full cycle with discovery.
+		s.pollKnownNodes()
 		s.pollAllNodes()
 
 		for {
@@ -207,36 +211,7 @@ func (s *Server) pollAllNodes() {
 		return
 	}
 
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	finalHealths := make(map[string]*PeerHealth)
-	var healthy []nodestore.Node
-
-	for _, n := range nodes {
-		if n.NodeID == s.nodeID {
-			continue // self is refreshed directly, not over the network
-		}
-		wg.Add(1)
-		go func(node nodestore.Node) {
-			defer wg.Done()
-			ph, row := s.pollOne(node)
-			if ph == nil {
-				return
-			}
-			mu.Lock()
-			finalHealths[net.JoinHostPort(ph.Host, strconv.Itoa(ph.Port))] = ph
-			if row != nil {
-				healthy = append(healthy, *row)
-			}
-			mu.Unlock()
-		}(n)
-	}
-	wg.Wait()
-	if len(healthy) > 0 {
-		if err := s.store.MarkHealthy(healthy...); err != nil {
-			log.Warn().Err(err).Int("peers", len(healthy)).Msg("could not record healthy peers")
-		}
-	}
+	finalHealths := s.checkPeers(nodes)
 
 	s.peersMu.Lock()
 	prev := s.peerHealths
@@ -262,6 +237,88 @@ func (s *Server) pollAllNodes() {
 
 	// 8. Seed active job closures to healthy peers that joined since upload.
 	s.seedJoiningPeers()
+
+	// 9. Probe new peers and pull their pool history (background).
+	s.poolLearnPeers(finalHealths)
+}
+
+// checkPeers polls every node but this one concurrently, records the ones
+// that answered as healthy together, and returns every peer's state by
+// address.
+func (s *Server) checkPeers(nodes []nodestore.Node) map[string]*PeerHealth {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	found := make(map[string]*PeerHealth)
+	var healthy []nodestore.Node
+
+	for _, n := range nodes {
+		if n.NodeID == s.nodeID {
+			continue // self is refreshed directly, not over the network
+		}
+		wg.Add(1)
+		go func(node nodestore.Node) {
+			defer wg.Done()
+			ph, row := s.pollOne(node)
+			if ph == nil {
+				return
+			}
+			mu.Lock()
+			found[net.JoinHostPort(ph.Host, strconv.Itoa(ph.Port))] = ph
+			if row != nil {
+				healthy = append(healthy, *row)
+			}
+			mu.Unlock()
+		}(n)
+	}
+	wg.Wait()
+	if len(healthy) > 0 {
+		if err := s.store.MarkHealthy(healthy...); err != nil {
+			log.Warn().Err(err).Int("peers", len(healthy)).Msg("could not record healthy peers")
+		}
+	}
+	return found
+}
+
+// pollKnownNodes checks the peers the node store already names, without LAN
+// discovery, and adds them to the live peer list; it returns how many
+// answered. A daemon that has just started knows its peers from its last run,
+// and asking them takes milliseconds, where a full cycle first listens for
+// discovery replies for a fixed second. Every first run after a restart used
+// to wait out that second before its script started
+// (docs/benchmarks/run-overhead.md). It never replaces a state the full
+// cycle already wrote: that cycle owns the list.
+func (s *Server) pollKnownNodes() int {
+	if s.store == nil {
+		return 0
+	}
+	nodes, err := s.store.ListAll()
+	if err != nil {
+		log.Warn().Err(err).Msg("node store unreadable; finding peers by a full poll instead")
+		return 0
+	}
+	found := s.checkPeers(nodes)
+	answered := 0
+	hostnames := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		hostnames[n.NodeID] = n.Hostname
+	}
+	s.peersMu.Lock()
+	prev := maps.Clone(s.peerHealths)
+	if s.peerHealths == nil {
+		s.peerHealths = make(map[string]*PeerHealth)
+	}
+	for addr, ph := range found {
+		if ph.Status == "healthy" {
+			answered++
+		}
+		if _, ok := s.peerHealths[addr]; !ok {
+			s.peerHealths[addr] = ph
+		}
+	}
+	next := maps.Clone(s.peerHealths)
+	s.peersMu.Unlock()
+	logPeerChanges(prev, next, hostnames)
+	return answered
 }
 
 // retryPending polls the forwarders AddPeer could not identify yet.

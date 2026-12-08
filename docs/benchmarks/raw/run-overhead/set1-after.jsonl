@@ -1,0 +1,50 @@
+{"arm": "plain", "rc": 0, "wall": 2.889, "client_cpu": 0.078, "daemon_cpu": 0.01, "round": 1, "tag": "after1"}
+{"arm": "local", "rc": 0, "wall": 2.901, "client_cpu": 0.031, "daemon_cpu": 0.17, "total": 2.852, "script": 2.768, "env_build": 0.01, "env_send": 0.041, "job": "1796762601469274535", "round": 1, "tag": "after1"}
+{"arm": "force", "rc": 0, "wall": 1.499, "client_cpu": 0.031, "daemon_cpu": 0.18, "total": 1.471, "script": 1.329, "env_build": 0.009, "env_send": 0.084, "job": "1796762604377198420", "round": 1, "tag": "after1"}
+{"arm": "auto", "rc": 0, "wall": 1.731, "client_cpu": 0.047, "daemon_cpu": 0.18, "total": 1.7, "script": 1.58, "env_build": 0.069, "env_send": 0.035, "job": "1796762605940161088", "round": 1, "tag": "after1"}
+{"arm": "plain", "rc": 0, "wall": 2.872, "client_cpu": 0.096, "daemon_cpu": 0.0, "round": 2, "tag": "after1"}
+{"arm": "local", "rc": 0, "wall": 3.18, "client_cpu": 0.031, "daemon_cpu": 0.09, "total": 3.134, "script": 3.076, "env_build": 0.008, "env_send": 0.039, "job": "1796762610562588996", "round": 2, "tag": "after1"}
+{"arm": "force", "rc": 0, "wall": 1.568, "client_cpu": 0.046, "daemon_cpu": 0.13, "total": 1.507, "script": 1.42, "env_build": 0.01, "env_send": 0.044, "job": "1796762613765538604", "round": 2, "tag": "after1"}
+{"arm": "auto", "rc": 0, "wall": 1.574, "client_cpu": 0.033, "daemon_cpu": 0.17, "total": 1.544, "script": 1.398, "env_build": 0.051, "env_send": 0.038, "job": "1796762615345323823", "round": 2, "tag": "after1"}
+{"arm": "plain", "rc": 0, "wall": 2.643, "client_cpu": 0.084, "daemon_cpu": 0.01, "round": 3, "tag": "after1"}
+{"arm": "local", "rc": 0, "wall": 2.973, "client_cpu": 0.03, "daemon_cpu": 0.06, "total": 2.929, "script": 2.872, "env_build": 0.009, "env_send": 0.037, "job": "1796762619549576948", "round": 3, "tag": "after1"}
+{"arm": "force", "rc": 0, "wall": 1.843, "client_cpu": 0.033, "daemon_cpu": 0.22, "total": 1.813, "script": 1.709, "env_build": 0.009, "env_send": 0.058, "job": "1796762622512368976", "round": 3, "tag": "after1"}
+{"arm": "auto", "rc": 0, "wall": 1.506, "client_cpu": 0.048, "daemon_cpu": 0.27, "total": 1.46, "script": 1.353, "env_build": 0.011, "env_send": 0.08, "job": "1796762624370025349", "round": 3, "tag": "after1"}
+{"arm": "plain", "rc": 0, "wall": 3.12, "client_cpu": 0.089, "daemon_cpu": 0.01, "round": 4, "tag": "after1"}
+{"arm": "local", "rc": 0, "wall": 3.08, "client_cpu": 0.032, "daemon_cpu": 0.07, "total": 3.052, "script": 2.961, "env_build": 0.011, "env_send": 0.071, "job": "1796762629098499405", "round": 4, "tag": "after1"}
+{"arm": "force", "rc": 0, "wall": 1.585, "client_cpu": 0.031, "daemon_cpu": 0.2, "total": 1.532, "script": 1.443, "env_build": 0.01, "env_send": 0.065, "job": "1796762632184016721", "round": 4, "tag": "after1"}
+{"arm": "auto", "rc": 0, "wall": 1.415, "client_cpu": 0.047, "daemon_cpu": 0.16, "total": 1.384, "script": 1.308, "env_build": 0.01, "env_send": 0.039, "job": "1796762633776077880", "round": 4, "tag": "after1"}
+{"arm": "plain", "rc": 0, "wall": 2.678, "client_cpu": 0.145, "daemon_cpu": 0.0, "round": 5, "tag": "after1"}
+{"arm": "local", "rc": 0, "wall": 3.039, "client_cpu": 0.031, "daemon_cpu": 0.2, "total": 3.013, "script": 2.942, "env_build": 0.01, "env_send": 0.036, "job": "1796762637877859440", "round": 5, "tag": "after1"}
+{"arm": "force", "rc": 0, "wall": 1.405, "client_cpu": 0.033, "daemon_cpu": 0.34, "total": 1.341, "script": 1.279, "env_build": 0.009, "env_send": 0.038, "job": "1796762640957246180", "round": 5, "tag": "after1"}
+{"arm": "auto", "rc": 0, "wall": 1.407, "client_cpu": 0.033, "daemon_cpu": 0.18, "total": 1.374, "script": 1.204, "env_build": 0.01, "env_send": 0.066, "job": "1796762642375203100", "round": 5, "tag": "after1"}
+{"arm": "plain", "rc": 0, "wall": 2.776, "client_cpu": 0.088, "daemon_cpu": 0.0, "round": 6, "tag": "after1"}
+{"arm": "local", "rc": 0, "wall": 3.183, "client_cpu": 0.03, "daemon_cpu": 0.21, "total": 3.157, "script": 3.077, "env_build": 0.009, "env_send": 0.038, "job": "1796762646568524807", "round": 6, "tag": "after1"}
+{"arm": "force", "rc": 0, "wall": 1.598, "client_cpu": 0.03, "daemon_cpu": 0.25, "total": 1.504, "script": 1.447, "env_build": 0.009, "env_send": 0.036, "job": "1796762649767239066", "round": 6, "tag": "after1"}
+{"arm": "auto", "rc": 0, "wall": 1.322, "client_cpu": 0.032, "daemon_cpu": 0.13, "total": 1.293, "script": 1.21, "env_build": 0.009, "env_send": 0.037, "job": "1796762651373069096", "round": 6, "tag": "after1"}
+{"arm": "plain", "rc": 0, "wall": 2.846, "client_cpu": 0.082, "daemon_cpu": 0.07, "round": 7, "tag": "after1"}
+{"arm": "local", "rc": 0, "wall": 2.955, "client_cpu": 0.032, "daemon_cpu": 0.05, "total": 2.917, "script": 2.814, "env_build": 0.01, "env_send": 0.084, "job": "1796762655564425952", "round": 7, "tag": "after1"}
+{"arm": "force", "rc": 0, "wall": 1.424, "client_cpu": 0.032, "daemon_cpu": 0.19, "total": 1.348, "script": 1.285, "env_build": 0.009, "env_send": 0.038, "job": "1796762658563660512", "round": 7, "tag": "after1"}
+{"arm": "auto", "rc": 0, "wall": 1.4, "client_cpu": 0.119, "daemon_cpu": 0.18, "total": 1.282, "script": 1.182, "env_build": 0.01, "env_send": 0.038, "job": "1796762659966064531", "round": 7, "tag": "after1"}
+{"arm": "plain", "rc": 0, "wall": 2.697, "client_cpu": 0.106, "daemon_cpu": 0.02, "round": 8, "tag": "after1"}
+{"arm": "local", "rc": 0, "wall": 2.93, "client_cpu": 0.031, "daemon_cpu": 0.07, "total": 2.903, "script": 2.807, "env_build": 0.009, "env_send": 0.075, "job": "1796762664078262519", "round": 8, "tag": "after1"}
+{"arm": "force", "rc": 0, "wall": 1.295, "client_cpu": 0.03, "daemon_cpu": 0.21, "total": 1.265, "script": 1.187, "env_build": 0.009, "env_send": 0.054, "job": "1796762667012216005", "round": 8, "tag": "after1"}
+{"arm": "auto", "rc": 0, "wall": 1.361, "client_cpu": 0.05, "daemon_cpu": 0.11, "total": 1.322, "script": 1.236, "env_build": 0.01, "env_send": 0.062, "job": "1796762668310931899", "round": 8, "tag": "after1"}
+{"arm": "plain", "rc": 0, "wall": 2.786, "client_cpu": 0.085, "daemon_cpu": 0.02, "round": 9, "tag": "after1"}
+{"arm": "local", "rc": 0, "wall": 2.834, "client_cpu": 0.052, "daemon_cpu": 0.12, "total": 2.806, "script": 2.685, "env_build": 0.01, "env_send": 0.1, "job": "1796762672473176799", "round": 9, "tag": "after1"}
+{"arm": "force", "rc": 0, "wall": 1.481, "client_cpu": 0.031, "daemon_cpu": 0.28, "total": 1.417, "script": 1.358, "env_build": 0.009, "env_send": 0.036, "job": "1796762675349952403", "round": 9, "tag": "after1"}
+{"arm": "auto", "rc": 0, "wall": 1.476, "client_cpu": 0.032, "daemon_cpu": 0.1, "total": 1.384, "script": 1.315, "env_build": 0.01, "env_send": 0.036, "job": "1796762676864431542", "round": 9, "tag": "after1"}
+{"arm": "plain", "rc": 0, "wall": 2.647, "client_cpu": 0.078, "daemon_cpu": 0.0, "round": 10, "tag": "after1"}
+{"arm": "local", "rc": 0, "wall": 3.141, "client_cpu": 0.03, "daemon_cpu": 0.24, "total": 3.089, "script": 3.013, "env_build": 0.009, "env_send": 0.036, "job": "1796762680957847327", "round": 10, "tag": "after1"}
+{"arm": "force", "rc": 0, "wall": 1.393, "client_cpu": 0.032, "daemon_cpu": 0.22, "total": 1.273, "script": 1.174, "env_build": 0.009, "env_send": 0.076, "job": "1796762684080843827", "round": 10, "tag": "after1"}
+{"arm": "auto", "rc": 0, "wall": 1.293, "client_cpu": 0.028, "daemon_cpu": 0.19, "total": 1.224, "script": 1.165, "env_build": 0.009, "env_send": 0.036, "job": "1796762685479519916", "round": 10, "tag": "after1"}
+{"arm": "cold", "rc": 0, "wall": 1.717, "client_cpu": 0.041, "daemon_cpu": 0.23, "total": 1.689, "script": 1.622, "env_build": 0.009, "env_send": 0.038, "job": "1796762687361774925", "round": 1, "tag": "after1-cold"}
+{"arm": "cold", "rc": 0, "wall": 1.507, "client_cpu": 0.031, "daemon_cpu": 0.32, "total": 1.478, "script": 1.397, "env_build": 0.009, "env_send": 0.039, "job": "1796762693571054152", "round": 1, "tag": "after1-cold"}
+{"arm": "cold", "rc": 0, "wall": 1.735, "client_cpu": 0.07, "daemon_cpu": 0.39, "total": 1.706, "script": 1.521, "env_build": 0.009, "env_send": 0.072, "job": "1796762699572237675", "round": 1, "tag": "after1-cold"}
+{"arm": "cold", "rc": 0, "wall": 1.882, "client_cpu": 0.031, "daemon_cpu": 0.57, "total": 1.854, "script": 1.783, "env_build": 0.009, "env_send": 0.043, "job": "1796762705799744811", "round": 1, "tag": "after1-cold"}
+{"arm": "cold", "rc": 0, "wall": 1.7, "client_cpu": 0.031, "daemon_cpu": 0.4, "total": 1.591, "script": 1.491, "env_build": 0.009, "env_send": 0.069, "job": "1796762712174735171", "round": 1, "tag": "after1-cold"}
+{"arm": "cold", "rc": 0, "wall": 1.505, "client_cpu": 0.047, "daemon_cpu": 0.23, "total": 1.476, "script": 1.395, "env_build": 0.009, "env_send": 0.037, "job": "1796762718371384803", "round": 1, "tag": "after1-cold"}
+{"arm": "cold", "rc": 0, "wall": 1.699, "client_cpu": 0.138, "daemon_cpu": 0.36, "total": 1.479, "script": 1.384, "env_build": 0.011, "env_send": 0.064, "job": "1796762724371987982", "round": 1, "tag": "after1-cold"}
+{"arm": "cold", "rc": 0, "wall": 1.73, "client_cpu": 0.033, "daemon_cpu": 0.46, "total": 1.697, "script": 1.614, "env_build": 0.009, "env_send": 0.04, "job": "1796762730569097745", "round": 1, "tag": "after1-cold"}
+{"arm": "cold", "rc": 0, "wall": 1.522, "client_cpu": 0.03, "daemon_cpu": 0.34, "total": 1.489, "script": 1.405, "env_build": 0.01, "env_send": 0.055, "job": "1796762736792325508", "round": 1, "tag": "after1-cold"}
+{"arm": "cold", "rc": 0, "wall": 1.483, "client_cpu": 0.03, "daemon_cpu": 0.29, "total": 1.45, "script": 1.385, "env_build": 0.01, "env_send": 0.038, "job": "1796762742809701596", "round": 1, "tag": "after1-cold"}

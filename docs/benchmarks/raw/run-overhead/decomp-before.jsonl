@@ -1,0 +1,30 @@
+{"arm": "plain", "rc": 0, "wall": 2.74, "client_cpu": 0.081, "daemon_cpu": 0.0, "round": 1, "tag": "h5a"}
+{"arm": "wrap", "rc": 0, "wall": 2.816, "client_cpu": 0.107, "daemon_cpu": 0.04, "round": 1, "tag": "h5a"}
+{"arm": "noshim", "rc": 0, "wall": 3.011, "client_cpu": 0.025, "daemon_cpu": 0.08, "total": 2.963, "script": 2.913, "env_build": 0.009, "env_send": 0.032, "job": "1796761598556640194", "round": 1, "tag": "h5a"}
+{"arm": "plain", "rc": 0, "wall": 2.544, "client_cpu": 0.074, "daemon_cpu": 0.0, "round": 2, "tag": "h5a"}
+{"arm": "wrap", "rc": 0, "wall": 3.307, "client_cpu": 0.075, "daemon_cpu": 0.01, "round": 2, "tag": "h5a"}
+{"arm": "noshim", "rc": 0, "wall": 3.089, "client_cpu": 0.028, "daemon_cpu": 0.41, "total": 3.073, "script": 3.007, "env_build": 0.009, "env_send": 0.048, "job": "1796761607389043214", "round": 2, "tag": "h5a"}
+{"arm": "plain", "rc": 0, "wall": 2.601, "client_cpu": 0.078, "daemon_cpu": 0.0, "round": 3, "tag": "h5a"}
+{"arm": "wrap", "rc": 0, "wall": 2.949, "client_cpu": 0.077, "daemon_cpu": 0.0, "round": 3, "tag": "h5a"}
+{"arm": "noshim", "rc": 0, "wall": 3.231, "client_cpu": 0.029, "daemon_cpu": 0.18, "total": 3.165, "script": 3.064, "env_build": 0.009, "env_send": 0.031, "job": "1796761616050775188", "round": 3, "tag": "h5a"}
+{"arm": "plain", "rc": 0, "wall": 3.149, "client_cpu": 0.074, "daemon_cpu": 0.15, "round": 4, "tag": "h5a"}
+{"arm": "wrap", "rc": 0, "wall": 3.152, "client_cpu": 0.236, "daemon_cpu": 0.0, "round": 4, "tag": "h5a"}
+{"arm": "noshim", "rc": 0, "wall": 3.061, "client_cpu": 0.029, "daemon_cpu": 0.11, "total": 2.949, "script": 2.897, "env_build": 0.009, "env_send": 0.034, "job": "1796761625661082476", "round": 4, "tag": "h5a"}
+{"arm": "plain", "rc": 0, "wall": 3.046, "client_cpu": 0.311, "daemon_cpu": 0.0, "round": 5, "tag": "h5a"}
+{"arm": "wrap", "rc": 0, "wall": 2.606, "client_cpu": 0.075, "daemon_cpu": 0.0, "round": 5, "tag": "h5a"}
+{"arm": "noshim", "rc": 0, "wall": 3.427, "client_cpu": 0.028, "daemon_cpu": 0.23, "total": 3.411, "script": 3.362, "env_build": 0.009, "env_send": 0.031, "job": "1796761634280494476", "round": 5, "tag": "h5a"}
+{"arm": "plain", "rc": 0, "wall": 2.631, "client_cpu": 0.074, "daemon_cpu": 0.0, "round": 6, "tag": "h5a"}
+{"arm": "wrap", "rc": 0, "wall": 2.518, "client_cpu": 0.075, "daemon_cpu": 0.0, "round": 6, "tag": "h5a"}
+{"arm": "noshim", "rc": 0, "wall": 3.013, "client_cpu": 0.091, "daemon_cpu": 0.1, "total": 2.996, "script": 2.947, "env_build": 0.009, "env_send": 0.032, "job": "1796761642858738363", "round": 6, "tag": "h5a"}
+{"arm": "plain", "rc": 0, "wall": 2.896, "client_cpu": 0.154, "daemon_cpu": 0.01, "round": 7, "tag": "h5a"}
+{"arm": "wrap", "rc": 0, "wall": 2.956, "client_cpu": 0.098, "daemon_cpu": 0.0, "round": 7, "tag": "h5a"}
+{"arm": "noshim", "rc": 0, "wall": 3.452, "client_cpu": 0.025, "daemon_cpu": 0.27, "total": 3.408, "script": 3.27, "env_build": 0.097, "env_send": 0.033, "job": "1796761651841248575", "round": 7, "tag": "h5a"}
+{"arm": "plain", "rc": 0, "wall": 2.491, "client_cpu": 0.075, "daemon_cpu": 0.02, "round": 8, "tag": "h5a"}
+{"arm": "wrap", "rc": 0, "wall": 2.47, "client_cpu": 0.077, "daemon_cpu": 0.01, "round": 8, "tag": "h5a"}
+{"arm": "noshim", "rc": 0, "wall": 3.089, "client_cpu": 0.093, "daemon_cpu": 0.12, "total": 3.061, "script": 2.961, "env_build": 0.009, "env_send": 0.032, "job": "1796761660153244728", "round": 8, "tag": "h5a"}
+{"arm": "plain", "rc": 0, "wall": 2.687, "client_cpu": 0.078, "daemon_cpu": 0.01, "round": 9, "tag": "h5a"}
+{"arm": "wrap", "rc": 0, "wall": 2.907, "client_cpu": 0.075, "daemon_cpu": 0.02, "round": 9, "tag": "h5a"}
+{"arm": "noshim", "rc": 0, "wall": 2.974, "client_cpu": 0.029, "daemon_cpu": 0.16, "total": 2.959, "script": 2.894, "env_build": 0.024, "env_send": 0.032, "job": "1796761668839886823", "round": 9, "tag": "h5a"}
+{"arm": "plain", "rc": 0, "wall": 2.53, "client_cpu": 0.074, "daemon_cpu": 0.01, "round": 10, "tag": "h5a"}
+{"arm": "wrap", "rc": 0, "wall": 2.722, "client_cpu": 0.137, "daemon_cpu": 0.0, "round": 10, "tag": "h5a"}
+{"arm": "noshim", "rc": 0, "wall": 3.51, "client_cpu": 0.035, "daemon_cpu": 0.46, "total": 3.49, "script": 3.347, "env_build": 0.01, "env_send": 0.032, "job": "1796761677059113226", "round": 10, "tag": "h5a"}
