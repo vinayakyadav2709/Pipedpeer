@@ -1,0 +1,1254 @@
+{
+ "run_id": "1796759603779984054",
+ "total_ns": 1982332275,
+ "script_ns": 1927000000,
+ "emulated": true,
+ "names": {
+  "107583d4e2aa6c70": "ppsplitdiag-1",
+  "1529c99437161d4d": "ppsplitdiag-2",
+  "83beb8beb63948fc": "ppsplitdiag-3"
+ },
+ "steps": [
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "107583d4e2aa6c70",
+   "chunk": -1,
+   "step": "env_build",
+   "start_ns": 1796759603772639440,
+   "dur_ns": 7340687
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "107583d4e2aa6c70",
+   "chunk": -1,
+   "step": "env_send",
+   "start_ns": 1796759603780517098,
+   "dur_ns": 36319742,
+   "bytes": 331
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 0,
+   "step": "queue",
+   "start_ns": 1796759604323153393,
+   "dur_ns": 28752107
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 1,
+   "step": "queue",
+   "start_ns": 1796759604323152401,
+   "dur_ns": 29243363
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604352433596,
+   "dur_ns": 7112,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604352442872,
+   "dur_ns": 2856,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604352446830,
+   "dur_ns": 1673,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604352449395,
+   "dur_ns": 1422,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604352451508,
+   "dur_ns": 1403,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604352453672,
+   "dur_ns": 1313,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 2,
+   "step": "queue",
+   "start_ns": 1796759604323152082,
+   "dur_ns": 29727363
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604352901457,
+   "dur_ns": 3576,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604352906277,
+   "dur_ns": 1832,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604352909001,
+   "dur_ns": 1372,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604352911036,
+   "dur_ns": 1271,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604352912988,
+   "dur_ns": 1262,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 3,
+   "step": "queue",
+   "start_ns": 1796759604323152022,
+   "dur_ns": 30224299
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604353394104,
+   "dur_ns": 3527,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604353398815,
+   "dur_ns": 1862,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604353401688,
+   "dur_ns": 1463,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604353403852,
+   "dur_ns": 1353,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604353405917,
+   "dur_ns": 8656,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "send",
+   "start_ns": 1796759604354664316,
+   "dur_ns": 133095047,
+   "bytes": 293
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "receive",
+   "start_ns": 1796759604487761588,
+   "dur_ns": 98425,
+   "bytes": 506
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604487964380,
+   "dur_ns": 14176,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604487981553,
+   "dur_ns": 2584,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604487985471,
+   "dur_ns": 1551,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604487988255,
+   "dur_ns": 1362,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604487990669,
+   "dur_ns": 1272,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 4,
+   "step": "queue",
+   "start_ns": 1796759604323152161,
+   "dur_ns": 164967090
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604488154889,
+   "dur_ns": 4929,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604488160961,
+   "dur_ns": 2053,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604488164026,
+   "dur_ns": 1753,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604488166860,
+   "dur_ns": 1664,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "send",
+   "start_ns": 1796759604353857077,
+   "dur_ns": 306109451,
+   "bytes": 302
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "receive",
+   "start_ns": 1796759604659966528,
+   "dur_ns": 0,
+   "bytes": 527
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604659966528,
+   "dur_ns": 0,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604659966528,
+   "dur_ns": 0,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604659966528,
+   "dur_ns": 0,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604659966528,
+   "dur_ns": 0,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604659966528,
+   "dur_ns": 0,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604659966528,
+   "dur_ns": 0,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 5,
+   "step": "queue",
+   "start_ns": 1796759604323151349,
+   "dur_ns": 337815183
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604660966532,
+   "dur_ns": 0,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604660966532,
+   "dur_ns": 0,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604660966532,
+   "dur_ns": 0,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "send",
+   "start_ns": 1796759604489309935,
+   "dur_ns": 195058589,
+   "bytes": 284
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "receive",
+   "start_ns": 1796759604684370228,
+   "dur_ns": 136406,
+   "bytes": 485
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604684594390,
+   "dur_ns": 13135,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604684609189,
+   "dur_ns": 1592,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604684611953,
+   "dur_ns": 1252,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604684614137,
+   "dur_ns": 1152,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 6,
+   "step": "queue",
+   "start_ns": 1796759604323152142,
+   "dur_ns": 361581971
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604684760362,
+   "dur_ns": 5100,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604684766614,
+   "dur_ns": 2134,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604684770723,
+   "dur_ns": 1993,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "send",
+   "start_ns": 1796759604354329296,
+   "dur_ns": 582436782,
+   "bytes": 293
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "receive",
+   "start_ns": 1796759604936767782,
+   "dur_ns": 98174,
+   "bytes": 506
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604936964762,
+   "dur_ns": 15980,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604936982416,
+   "dur_ns": 1452,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604936984850,
+   "dur_ns": 1172,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604936987074,
+   "dur_ns": 1042,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604936989580,
+   "dur_ns": 1211,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 7,
+   "step": "queue",
+   "start_ns": 1796759604323152091,
+   "dur_ns": 613959217
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604937156585,
+   "dur_ns": 5289,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604937163096,
+   "dur_ns": 2024,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "send",
+   "start_ns": 1796759604688940626,
+   "dur_ns": 249666159,
+   "bytes": 275
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "receive",
+   "start_ns": 1796759604938608660,
+   "dur_ns": 120566,
+   "bytes": 464
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604938794319,
+   "dur_ns": 9117,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604938805089,
+   "dur_ns": 1432,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759604938807534,
+   "dur_ns": 1202,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 8,
+   "step": "queue",
+   "start_ns": 1796759604323152171,
+   "dur_ns": 615773114
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604938955883,
+   "dur_ns": 4969,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759604938972856,
+   "dur_ns": 2153,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "send",
+   "start_ns": 1796759604661966538,
+   "dur_ns": 477002163,
+   "bytes": 275
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "receive",
+   "start_ns": 1796759605138968701,
+   "dur_ns": 0,
+   "bytes": 464
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759605138968701,
+   "dur_ns": 0,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759605138968701,
+   "dur_ns": 0,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759605138968701,
+   "dur_ns": 0,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 9,
+   "step": "queue",
+   "start_ns": 1796759604323151350,
+   "dur_ns": 815817351
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759605138968701,
+   "dur_ns": 0,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "send",
+   "start_ns": 1796759604940236826,
+   "dur_ns": 226732002,
+   "bytes": 266
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "receive",
+   "start_ns": 1796759605166968828,
+   "dur_ns": 0,
+   "bytes": 440
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759605166968828,
+   "dur_ns": 0,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759605166968828,
+   "dur_ns": 0,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 10,
+   "step": "queue",
+   "start_ns": 1796759604323151350,
+   "dur_ns": 843817478
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759605166968828,
+   "dur_ns": 0,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "send",
+   "start_ns": 1796759605139968705,
+   "dur_ns": 133000604,
+   "bytes": 257
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "receive",
+   "start_ns": 1796759605272969309,
+   "dur_ns": 0,
+   "bytes": 419
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759605272969309,
+   "dur_ns": 0,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 11,
+   "step": "queue",
+   "start_ns": 1796759604323151350,
+   "dur_ns": 949817959
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759605272969309,
+   "dur_ns": 0,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "compute",
+   "start_ns": 1796759604351912183,
+   "dur_ns": 1010610917
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 12,
+   "step": "queue",
+   "start_ns": 1796759604323152441,
+   "dur_ns": 1039421665
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "send",
+   "start_ns": 1796759604942993358,
+   "dur_ns": 419900240,
+   "bytes": 266
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "receive",
+   "start_ns": 1796759605362897124,
+   "dur_ns": 87074,
+   "bytes": 443
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759605363059120,
+   "dur_ns": 8666,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759605363069541,
+   "dur_ns": 1501,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 13,
+   "step": "queue",
+   "start_ns": 1796759604323151941,
+   "dur_ns": 1040019821
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759605363191089,
+   "dur_ns": 4448,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "send",
+   "start_ns": 1796759605273969314,
+   "dur_ns": 131000594,
+   "bytes": 257
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "receive",
+   "start_ns": 1796759605404969908,
+   "dur_ns": 0,
+   "bytes": 419
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759605404969908,
+   "dur_ns": 0,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": 14,
+   "step": "queue",
+   "start_ns": 1796759604323151350,
+   "dur_ns": 1081818558
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "pickle",
+   "start_ns": 1796759605404969908,
+   "dur_ns": 0,
+   "bytes": 5
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "compute",
+   "start_ns": 1796759605362579587,
+   "dur_ns": 135878018
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "send",
+   "start_ns": 1796759605367556110,
+   "dur_ns": 158433133,
+   "bytes": 257
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "receive",
+   "start_ns": 1796759605525991688,
+   "dur_ns": 95399,
+   "bytes": 426
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759605526190051,
+   "dur_ns": 14728,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "send",
+   "start_ns": 1796759605167968833,
+   "dur_ns": 391001773,
+   "bytes": 257
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "receive",
+   "start_ns": 1796759605558970606,
+   "dur_ns": 0,
+   "bytes": 419
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759605559970611,
+   "dur_ns": 0,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "send",
+   "start_ns": 1796759605436972347,
+   "dur_ns": 179635364,
+   "bytes": 257
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "receive",
+   "start_ns": 1796759605616609576,
+   "dur_ns": 90179,
+   "bytes": 422
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "unpickle",
+   "start_ns": 1796759605616777232,
+   "dur_ns": 10579,
+   "bytes": 17
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "",
+   "chunk": -1,
+   "step": "compute",
+   "start_ns": 1796759605498540321,
+   "dur_ns": 223635898
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "queue",
+   "start_ns": 1796759604364219264,
+   "dur_ns": 1303
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "compute",
+   "start_ns": 1796759604364220627,
+   "dur_ns": 117000000
+  },
+  {
+   "machine": "83beb8beb63948fc",
+   "node": "83beb8beb63948fc",
+   "chunk": 0,
+   "step": "queue",
+   "start_ns": 1796759604361361341,
+   "dur_ns": 1122
+  },
+  {
+   "machine": "83beb8beb63948fc",
+   "node": "83beb8beb63948fc",
+   "chunk": 0,
+   "step": "compute",
+   "start_ns": 1796759604361362553,
+   "dur_ns": 277000000
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "queue",
+   "start_ns": 1796759604495242148,
+   "dur_ns": 3096
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "compute",
+   "start_ns": 1796759604495245324,
+   "dur_ns": 182000000
+  },
+  {
+   "machine": "83beb8beb63948fc",
+   "node": "83beb8beb63948fc",
+   "chunk": 0,
+   "step": "queue",
+   "start_ns": 1796759604366445578,
+   "dur_ns": 1072
+  },
+  {
+   "machine": "83beb8beb63948fc",
+   "node": "83beb8beb63948fc",
+   "chunk": 0,
+   "step": "compute",
+   "start_ns": 1796759604366446720,
+   "dur_ns": 564000000
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "queue",
+   "start_ns": 1796759604698503158,
+   "dur_ns": 2014
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "compute",
+   "start_ns": 1796759604698505272,
+   "dur_ns": 226000000
+  },
+  {
+   "machine": "83beb8beb63948fc",
+   "node": "83beb8beb63948fc",
+   "chunk": 0,
+   "step": "queue",
+   "start_ns": 1796759604675005198,
+   "dur_ns": 3987
+  },
+  {
+   "machine": "83beb8beb63948fc",
+   "node": "83beb8beb63948fc",
+   "chunk": 0,
+   "step": "compute",
+   "start_ns": 1796759604675009255,
+   "dur_ns": 460000000
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "queue",
+   "start_ns": 1796759604942967812,
+   "dur_ns": 0
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "compute",
+   "start_ns": 1796759604942967812,
+   "dur_ns": 218000000
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "queue",
+   "start_ns": 1796759605149968751,
+   "dur_ns": 0
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "compute",
+   "start_ns": 1796759605149968751,
+   "dur_ns": 118000000
+  },
+  {
+   "machine": "83beb8beb63948fc",
+   "node": "83beb8beb63948fc",
+   "chunk": 0,
+   "step": "queue",
+   "start_ns": 1796759604950097750,
+   "dur_ns": 4288
+  },
+  {
+   "machine": "83beb8beb63948fc",
+   "node": "83beb8beb63948fc",
+   "chunk": 0,
+   "step": "compute",
+   "start_ns": 1796759604950102108,
+   "dur_ns": 408000000
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "queue",
+   "start_ns": 1796759605282969354,
+   "dur_ns": 0
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "compute",
+   "start_ns": 1796759605282969354,
+   "dur_ns": 117000000
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "queue",
+   "start_ns": 1796759605372127010,
+   "dur_ns": 33308880
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "compute",
+   "start_ns": 1796759605405435970,
+   "dur_ns": 115000000
+  },
+  {
+   "machine": "83beb8beb63948fc",
+   "node": "83beb8beb63948fc",
+   "chunk": 0,
+   "step": "queue",
+   "start_ns": 1796759605175968869,
+   "dur_ns": 0
+  },
+  {
+   "machine": "83beb8beb63948fc",
+   "node": "83beb8beb63948fc",
+   "chunk": 0,
+   "step": "compute",
+   "start_ns": 1796759605175968869,
+   "dur_ns": 379000000
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "queue",
+   "start_ns": 1796759605508251513,
+   "dur_ns": 1803
+  },
+  {
+   "machine": "1529c99437161d4d",
+   "node": "1529c99437161d4d",
+   "chunk": 0,
+   "step": "compute",
+   "start_ns": 1796759605508253396,
+   "dur_ns": 103000000
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "107583d4e2aa6c70",
+   "chunk": -1,
+   "step": "script",
+   "start_ns": 1796759603823247463,
+   "dur_ns": 1927000000
+  }
+ ]
+}

@@ -48,7 +48,7 @@ PY
 
 cd "$W"
 start=$(date +%s.%N)
-PIPEDPEER_RESPECT_POOL_SIZE=1 "$cli" run task.py --distribute force > "$W/run.log" 2>&1 || {
+"$cli" run -e PIPEDPEER_RESPECT_POOL_SIZE=1 --distribute force task.py > "$W/run.log" 2>&1 || {
 	echo "RUN FAILED"; tail -20 "$W/run.log"; exit 1
 }
 end=$(date +%s.%N)

@@ -365,6 +365,14 @@ Dropped: Optuna interception, NPU support.
    Revive only if a 1-2 day gate shows a date-pinned PyPI resolve
    (`uv --exclude-newer`) does clearly worse; Python 2 is gone from nixpkgs
    26.11, so split any coverage count by Python 2 and 3.
+10. **Parked: environment-aware placement for pool division.** The division
+    simulation (bench/division-sim) found that ranking and admitting machines by
+    missing-environment bytes, then self-scheduling the remainder while keeping
+    the gate's decline and the submitter's racing (variant P6S), matches the best
+    baseline on average without its 18.6x worst cases. Not built: the 8:2:1
+    slowdown it was meant to fix was a benchmark error
+    (docs/benchmarks/split-diagnosis.md), and the change is 2-3 days plus reruns
+    in pool code that was fixed five times in a month.
 
 ## 5. Decisions already made (do not reopen)
 

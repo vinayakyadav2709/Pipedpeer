@@ -1,0 +1,86 @@
+{
+  "id": "1796759497234958390",
+  "status": "succeeded",
+  "started_at": "2026-12-08T19:51:37.2350275Z",
+  "finished_at": "2026-12-08T19:51:48.264529222Z",
+  "duration_ms": 11029,
+  "script_path": "/root/sd/task.py",
+  "remote": "",
+  "target_id": "107583d4e2aa6c70",
+  "detached": false,
+  "isolate": true,
+  "job_name": "job-1796759497234956737",
+  "store_path": "/nix/store/w6cjl84hmjmqkw6hsva72i26kmk909jc-run",
+  "run_host": "127.0.0.1",
+  "run_name": "this machine",
+  "local_sync_root": "/root/sd",
+  "manifest_path": "/var/lib/pipedpeer/pipedpeer/jobs/1796759497234958390/results-manifest.json",
+  "placement_source": "self",
+  "peak_mem_bytes": 50177024,
+  "estimated_mem_bytes": 78327398,
+  "estimation_tier": "historical",
+  "stage": "executing",
+  "daemon_endpoint": "127.0.0.1:4242",
+  "stages": [
+    {
+      "name": "detect imports",
+      "where": "local",
+      "at": "2026-12-08T19:51:37.226043559Z",
+      "ms": 0
+    },
+    {
+      "name": "resolve packages",
+      "where": "local",
+      "at": "2026-12-08T19:51:37.22610826Z",
+      "ms": 0
+    },
+    {
+      "name": "generate flake",
+      "where": "local",
+      "at": "2026-12-08T19:51:37.226345367Z",
+      "ms": 0
+    },
+    {
+      "name": "nix build",
+      "where": "local",
+      "at": "2026-12-08T19:51:37.2264426Z",
+      "ms": 0
+    },
+    {
+      "name": "pack workspace",
+      "where": "local",
+      "at": "2026-12-08T19:51:37.226514045Z",
+      "ms": 8
+    },
+    {
+      "name": "upload",
+      "where": "107583d4",
+      "at": "2026-12-08T19:51:37.235646216Z",
+      "ms": 11
+    },
+    {
+      "name": "seed peers",
+      "where": "107583d4",
+      "at": "2026-12-08T19:51:37.247083292Z",
+      "ms": 40
+    },
+    {
+      "name": "sandbox setup",
+      "where": "107583d4",
+      "at": "2026-12-08T19:51:37.287344775Z",
+      "ms": 5
+    },
+    {
+      "name": "script",
+      "where": "107583d4",
+      "at": "2026-12-08T19:51:37.292344775Z",
+      "ms": 10967
+    },
+    {
+      "name": "sync results",
+      "where": "local",
+      "at": "2026-12-08T19:51:48.263651372Z",
+      "ms": 0
+    }
+  ]
+}

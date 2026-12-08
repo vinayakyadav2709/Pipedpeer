@@ -1,0 +1,22 @@
+{
+  "id": "1796760157498090701",
+  "status": "succeeded",
+  "started_at": "2026-12-08T20:02:37.49814368Z",
+  "finished_at": "2026-12-08T20:02:40.514688365Z",
+  "duration_ms": 3016,
+  "script_path": "/root/sd/task.py",
+  "remote": "",
+  "target_id": "17fd4de2-e869-43a5-92d3-f37db1750a00",
+  "detached": false,
+  "isolate": true,
+  "job_name": "job-1796760157498088797",
+  "store_path": "/nix/store/zcrnvs34fbbq21q3n343rb3xnpa05xmc-run",
+  "run_host": "127.0.0.1",
+  "local_sync_root": "/root/sd",
+  "manifest_path": "/var/lib/pipedpeer/pipedpeer/jobs/1796760157498090701/results-manifest.json",
+  "placement_source": "self",
+  "peak_mem_bytes": 89083904,
+  "estimated_mem_bytes": 506354073,
+  "estimation_tier": "historical",
+  "stage": "executing"
+}

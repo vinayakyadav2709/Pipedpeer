@@ -1,0 +1,36 @@
+{
+ "run_id": "1796759739491599782",
+ "total_ns": 3388099903,
+ "script_ns": 3334000000,
+ "emulated": true,
+ "names": {
+  "107583d4e2aa6c70": "ppsplitdiag-1"
+ },
+ "steps": [
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "107583d4e2aa6c70",
+   "chunk": -1,
+   "step": "env_build",
+   "start_ns": 1796759739484172993,
+   "dur_ns": 7419936
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "107583d4e2aa6c70",
+   "chunk": -1,
+   "step": "env_send",
+   "start_ns": 1796759739492162843,
+   "dur_ns": 37011805,
+   "bytes": 331
+  },
+  {
+   "machine": "107583d4e2aa6c70",
+   "node": "107583d4e2aa6c70",
+   "chunk": -1,
+   "step": "script",
+   "start_ns": 1796759739533556076,
+   "dur_ns": 3334000000
+  }
+ ]
+}
