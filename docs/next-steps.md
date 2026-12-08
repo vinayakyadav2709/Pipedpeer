@@ -356,6 +356,15 @@ Dropped: Optuna interception, NPU support.
    (or the same step in `pipedpeer explain`) would send the recipe to every
    node and wait until each reports the closure runnable, showing per-node
    progress, so the first run in front of people already uses every machine.
+9. **Parked research paper: environment inference by choosing a Nix
+   snapshot.** Instead of solving package versions against PyPI (DockerizeMe,
+   PyEGo, ReadPyE, PLLM, MEMRES), pick one pinned nixpkgs revision in which all
+   of a script's imports resolve, with a wheel fallback; evaluate on HG2.9K for
+   success rate, time to a ready environment and reproducibility over time.
+   Parked (2026-12-09): best venue verdict was "possible" (JSS full version).
+   Revive only if a 1-2 day gate shows a date-pinned PyPI resolve
+   (`uv --exclude-newer`) does clearly worse; Python 2 is gone from nixpkgs
+   26.11, so split any coverage count by Python 2 and 3.
 
 ## 5. Decisions already made (do not reopen)
 
