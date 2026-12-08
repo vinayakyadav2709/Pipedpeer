@@ -1,0 +1,93 @@
+% ============================================================
+%  PipedPeer -- manuscript for Concurrency and Computation: Practice and
+%  Experience (Wiley, Research Exchange, Free Format), Wiley "PDF Design" class.
+%  Every number carries a "% source:" comment naming the file it comes from;
+%  these comments are notes for the authors and are removed before an arXiv
+%  or source upload.
+%  Build: ./build.sh   (Tectonic; output build/main.pdf)
+% ============================================================
+% USG.cls [ASNA] selects wileyNJD-Chicago.bst, which garbles numbered entries
+% (a doubled comma before the last author; corporate authors break the label).
+% Keep the class from issuing its \bibliographystyle and use natbib's unsrtnat.
+\let\ccpeBibliographyStyle\bibliographystyle
+\def\bibliographystyle#1{}
+\documentclass[ASNA]{USG}
+\let\bibliographystyle\ccpeBibliographyStyle
+\bibliographystyle{unsrtnat}
+
+% Number sections to subsubsections only (the class numbers paragraphs too),
+% and print no empty received/revised/accepted line.
+\setcounter{secnumdepth}{3}
+\makeatletter\historydates{}\makeatother
+
+\usetikzlibrary{fit}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+\graphicspath{{../../diagrams/}{generated/}}
+% Marks text that waits for results (pass 2). None may remain at submission.
+\newcommand{\TBD}[1]{\textcolor{red}{[TBD: #1]}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\emergencystretch=3em
+
+\journal{Concurrency and Computation: Practice and Experience}
+\articletype{RESEARCH ARTICLE}
+\volume{0}
+\copyyear{2026}
+\startpage{1}
+\articledoi{10.1002/cpe.0000}
+
+\begin{document}
+
+% Title options (one claim each; chosen in pass 2 from the evidence):
+%  (1) Knowing When Not to Distribute: A Decline-Capable Runtime for Unmodified
+%      Python on a Group's Own Machines
+%  (2) Declining to Distribute: Measuring a Run-Time Gate for Unmodified Python
+%      Across Spare Machines
+%  (3) When Does Running Unmodified Python on a Group's Spare Machines Pay?
+%      A Runtime That Declines, Measured Against Ray and Dask
+\title{Knowing When Not to Distribute: A Decline-Capable Runtime for Unmodified
+Python on a Group's Own Machines}
+\titlemark{KNOWING WHEN NOT TO DISTRIBUTE UNMODIFIED PYTHON}
+
+% Author block as in docs/paper/journal/manuscript.tex (front matter).
+% E-mails there: yateen.vaviya23@spit.ac.in, vinayak.yadav23@spit.ac.in,
+% sahil.gupta23@spit.ac.in, rupali_sawant@spit.ac.in. The class prints only
+% the corresponding author's e-mail; the others go into the submission form.
+\author[1]{Yateen Vaviya}
+\author[1]{Vinayak Yadav}
+\author[1]{Sahil Gupta}
+\author[1]{Rupali Sawant}
+\authormark{VAVIYA \textsc{et al.}}
+
+\address[1]{\orgdiv{Department of Computer Engineering, }\orgname{Bharatiya Vidya
+Bhavan's Sardar Patel Institute of Technology, }\orgaddress{Bhavan's Campus,
+Old D N Nagar, Munshi Nagar, Andheri West, \state{Mumbai 400058, Maharashtra, }\country{India}}}
+
+\corres{Yateen Vaviya (\email{yateen.vaviya23@spit.ac.in})}
+\contributed{Yateen Vaviya, Vinayak Yadav and Sahil Gupta contributed equally to this work.}
+\fundingInfo{This research did not receive any specific grant from funding
+agencies in the public, commercial, or not-for-profit sectors.}
+
+\keywords{distributed computing | Python | offloading decision | heterogeneous
+machines | work division | reproducible environments}
+
+\input{sections/abstract}
+
+\maketitle
+
+\input{sections/intro}
+\input{sections/related}
+\input{sections/model}
+\input{sections/design}
+\input{sections/impl}
+\input{sections/method}
+\input{sections/results}
+\input{sections/lessons}
+\input{sections/threats}
+\input{sections/conclusion}
+\input{sections/statements}
+
+\bibliography{refs-old,refs-new}
+
+\end{document}

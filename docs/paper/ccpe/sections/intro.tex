@@ -1,0 +1,91 @@
+% ============================================================
+\section{Introduction}
+\label{sec:intro}
+
+Most groups that write Python own more computers than they keep busy: a
+laboratory's desktops, a student team's laptops, a company's build machines,
+from a few to a few dozen. A script that takes minutes on one of them could
+use the others, but the step from \texttt{python script.py} to several
+machines is large in effort and often small in benefit.
+Spark~\cite{zaharia2010spark}, Ray~\cite{moritz2018ray} and
+Dask~\cite{rocklin2015dask} presuppose a configured cluster with a head node,
+the same software on every worker, and a program written against their
+interface. Systems that keep the program unchanged, such as Lithops and its
+extension for unmodified \texttt{multiprocessing}
+code~\cite{sampe2021lithops,arjona2023transparent}, move the work to a
+provisioned serverless back end instead. Our longer-term aim is an
+alternative to Ray-style frameworks for unmodified Python; this paper
+measures one property such an alternative needs, and the range of machine
+counts over which we measured it.
+
+\paragraph{The problem} All of the systems above share an assumption: once
+the user asks for distribution, the work is distributed. On a group's own
+machines this assumption is often wrong. Workers must start, receive the
+program's environment and receive the data, over links that look like home or
+office broadband rather than a data centre, and the machines differ in speed.
+When the work per item is small against these costs, the distributed run is
+slower than running locally. COST showed that many published systems never
+beat a competent single thread on their own benchmarks~\cite{mcsherry2015cost};
+Task Bench measured the smallest task granularity at which programming
+systems still run efficiently~\cite{slaughter2020taskbench}; and the
+per-process import cost of the Python ecosystem has a median of 12.3\,ms per
+package with a long tail~\cite{pittala2026importtax}. The decision is hard for
+the user because its inputs (the cost of one item, the speed of each machine,
+which machines already hold the environment, the bandwidth to each) are known
+only while the program runs, and differ from one call to the next.
+
+\paragraph{Key idea} Running unmodified Python across a group's machines pays
+only when the runtime can decline. The runtime, not the user, should decide
+per call whether distributing will pay, from estimates it can make cheaply
+while the program runs, and the local path should stay open when the
+estimate is wrong. Distribution pays when the per-item computation exceeds
+the per-item share of worker start-up and of environment bytes a machine
+lacks over its bandwidth, with data transfer bounding the gain
+(Section~\ref{sec:gate}).
+
+\paragraph{Technique} PipedPeer runs a script with
+\texttt{pipedpeer run script.py}. A package imported before the script's
+first line substitutes the parallel primitives the script already uses:
+\texttt{multiprocessing} and \texttt{concurrent.futures} maps,
+\texttt{joblib}, pandas grouping and joins, and NumPy products and
+decompositions. Each substituted map first runs a short head of items locally
+to measure the cost of one item and stays local when the remaining work is
+below a dispatch floor. Otherwise it divides the remainder among peers by a
+makespan model fitted to measured rates, while the submitting machine keeps
+taking items from the same queue and re-runs late remote parts. Environments
+are Nix closures~\cite{dolstra2004nix}, and a peer receives only the files it
+lacks. Every machine runs the same daemon; there is no head node.
+
+\paragraph{Contributions} Each claim names the research question
+(Section~\ref{sec:method}) and the section that tests it.
+\begin{enumerate}
+\item A per-call gate for unmodified Python that chooses between local and
+distributed execution from a measured head, a fitted division model and the
+environment each peer holds, with the local path kept open
+(Sections~\ref{sec:model} and~\ref{sec:design}). Its parts are known methods;
+the contribution is their integration around one decision.
+\item On \TBD{N} workload points, two machine sets and three link profiles,
+the gate is correct, within a fixed tolerance of the better of measured local
+and forced-distributed runs, at \TBD{x\%} of points, with median regret
+\TBD{r} (RQ1, Section~\ref{sec:res-gate}).
+\item On the same points, idiomatic Ray and Dask ports, which never decline,
+are slower than plain local Python at \TBD{y\%} and \TBD{z\%} of points
+(RQ2, Section~\ref{sec:res-baselines}), while needing \TBD{} changed lines
+and \TBD{} setup commands per machine against none for PipedPeer (RQ3,
+Section~\ref{sec:res-adoption}).
+\item From 2 to 33 machines, \TBD{scale claim as measured: task throughput,
+strong and weak scaling and cold join against Ray and Dask} (RQ5,
+Section~\ref{sec:res-scale}).
+\item Four design rules, each with the measured cost of the alternative it
+replaced: patching on first import ($1.24\times$ start-up against
+$20.0\times$), environment shipping off the critical path, division by
+measured speed with a local race, and checking where work ran
+(Section~\ref{sec:lessons}).
+\end{enumerate}
+
+\paragraph{Scope} The main setting is a group's own machines, from two to a
+few dozen, owned by people who trust one another; we measure on emulated
+and cloud machines and say so for every number. PipedPeer is not a
+replacement for Ray or Dask beyond the range we measured. The system can also
+join machines on different networks and has a data-parallel training path;
+this paper makes no claim about either.

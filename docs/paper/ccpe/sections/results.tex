@@ -1,0 +1,187 @@
+% ============================================================
+\section{Results}
+\label{sec:results}
+
+Table~\ref{tab:keyresults} summarises the main results; the subsections give
+each with its platform, spread and exclusions.
+
+\begin{table*}[t]
+\centering
+\caption{Key results. Medians with 95\% intervals; platform in each row.}
+\label{tab:keyresults}
+\footnotesize
+\begin{tabularx}{\textwidth}{L{4.2cm} X X}
+\toprule
+\textbf{Result} & \textbf{Emulated lab} & \textbf{Cloud regions (shaped links)} \\
+\midrule
+Gate accuracy (RQ1) & \TBD{} & \TBD{} \\
+Gate regret, median / p90 / max (RQ1) & \TBD{} & \TBD{} \\
+Ray / Dask slower than local (RQ2) & \TBD{} & \TBD{} \\
+Changed lines, setup commands (RQ3) & \multicolumn{2}{l}{\TBD{from Table~\ref{tab:adoption}}} \\
+Cost of declining (RQ4) & \TBD{} & \TBD{} \\
+Scale, 2--33 machines (RQ5) & --- & \TBD{} \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\subsection{RQ1: Accuracy and regret of the gate}
+\label{sec:res-gate}
+
+\TBD{From docs/paper/ccpe/generated/gate-summary.tex, gate-points.tex,
+gate-regret-cdf.pdf, gate-map.pdf (emulated lab) and their -gcp versions:
+accuracy with Wilson CI per platform and layout, by set and profile; ties;
+regret median, p90 and maximum; where the wrong choices fall on the grain
+$\times$ size map and which direction they err (kept local when distribution
+paid, or distributed when it did not); the gate's predicted versus measured
+time where the receipt has the plan.}
+
+\subsection{RQ2: Ray and Dask against plain local}
+\label{sec:res-baselines}
+
+\TBD{Fraction of points where Ray, Dask, Ray Pool and PipedPeer auto are
+slower than plain (Wilson CI), per platform; regret CDF of each arm against
+the best static choice; the points where Ray or Dask beat PipedPeer and why.}
+
+\subsection{RQ3: Adoption effort}
+\label{sec:res-adoption}
+
+Table~\ref{tab:adoption} compares what each system asks of the user for the
+same workloads. \TBD{prose; time to first result on a fresh machine from E5.}
+
+\begin{table*}[t]
+\centering
+\caption{Adoption effort for the same workloads (W1: pool map; W2:
+\texttt{joblib} with pandas; W3: scikit-learn; sweep: the synthetic map).
+Ray and Dask as their documentation intends.}
+\label{tab:adoption}
+\footnotesize
+\input{generated/adoption.tex}
+\end{table*}
+% source: docs/benchmarks/adoption-effort.md (generated/adoption.tex).
+
+\subsection{RQ4: The uneven-machine case and the cost of each mechanism}
+\label{sec:res-diag}
+
+\paragraph{The uneven-machine case} \TBD{Rewrite from
+docs/benchmarks/split-diagnosis.md: on an emulated lab of 8, 2 and 1 CPUs, a
+forced 48-item map divided by headcount took 3.6\,s and by measured speed
+2.9\,s, against a local run that was inferred, not measured, at about
+2.3\,s. State the measured local time, the cause, the gate's choice on the
+same point without forcing, and what changed.}
+% source (old figures): commit 8c9284c (docs/benchmarks/raw/C_commit_measurements.md); scripts/bench-split.sh.
+
+\paragraph{Cost of interception} On the Core~i5 laptop of Set~A, a job that
+imports nothing heavy started in 0.117\,s with interception against 0.094\,s
+without, a ratio of $1.24\times$ (Fig.~\ref{fig:shimcost}). Only the best of
+five runs per side was recorded for this measurement; the cost of declining
+below is reported with its spread from the sweep.
+A continuous-integration check fails any change that raises this ratio above
+$3\times$.
+% source: docs/benchmarks/raw/O2_shim_startup.txt; docs/benchmarks/raw/B3_shim_overhead.txt.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.8\textwidth]{fig_5.2_shim_overhead.png}
+\caption{Cost of interception. Left: a declined 16-item map, median and range
+of five runs (the enabled side's cold first run is excluded from the range).
+Right: interpreter start-up with libraries patched at start-up and on first
+import, best of five.}
+\label{fig:shimcost}
+\end{figure*}
+
+\paragraph{Cost of declining} \TBD{From the sweep: automatic minus plain
+at points where the gate stayed local, median and interval per platform.} In
+an earlier lab measurement, a 16-item map whose tail is 0.01\,s of work,
+below the 0.5\,s floor, was declined. Its median over five runs was 0.796\,s
+with interception against 0.678\,s without, every receipt showing no item
+dispatched: declining cost about 0.12\,s per job. A forced run of the same
+workload did dispatch, so the decline was the gate's choice and not an
+unavailable cluster.
+% source: docs/benchmarks/RESULTS.md R3; docs/benchmarks/raw/N7_*.
+
+\paragraph{Environment cache and closure diff} The same trivial job was
+submitted five times to a lab of three container workers on one host
+(Fig.~\ref{fig:cache}). The first submission, which also built the
+environment, took 23.4\,s; the second landed on a worker that did not yet
+hold the closure and took 8.1\,s; the next three found it in place, sent only
+the workspace and took a median of 0.83\,s. Adding one package to an
+environment a peer held sent 7 of 43 store paths, 28.6\,MB instead of
+206.0\,MB.
+% source: docs/benchmarks/RESULTS.md R2; docs/benchmarks/raw/O1_bench_py.txt; commit 193e1bf (docs/benchmarks/raw/C_commit_measurements.md).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_5.1_closure_cache.png}
+\caption{Five submissions of the same environment to three container workers
+on one host.}
+\label{fig:cache}
+\end{figure}
+
+\paragraph{How cost grows (emulated)} A sweep on the emulated lab varied one
+quantity at a time around 64 items of about 75\,ms and 256\,KB each on
+machines of 2 CPUs: payload, item count, per-item cost, machine count and a
+speed spread of up to $10\times$. No step's CPU time grew faster than its
+expected order, and below about $10^5$ loop iterations per item the map
+stayed local, as the gate intends. Table~\ref{tab:scaling} gives the
+machine-count step. Going from one machine to two adds about 1\,CPU-s (2.5 to
+3.5), the fixed cost of distributing; from two to four, total CPU stays flat.
+A peer at a tenth of the speed raised wall time $1.9\times$ where lost
+capacity alone predicts about $1.4\times$, a straggler tail.
+% source: docs/benchmarks/scaling.md (binary fc83359, 3 repetitions per cell, medians).
+
+\begin{table}[t]
+\centering
+\caption{Emulated machine-count sweep: a 2.5 CPU-second map on equal 2-CPU
+containers, median of three runs on a host also carrying other work
+(one-minute load in the last column), so wall times are inflated unevenly.
+Not a physical-machine speed-up.}
+\label{tab:scaling}
+\footnotesize
+\begin{tabular}{ccccc}
+\toprule
+\textbf{Machines} & \textbf{Wall (s)} & \textbf{vs.\ one} & \textbf{Total CPU (s)} & \textbf{Host load} \\
+\midrule
+1 & 2.37 & $1.0\times$ & 2.54 & 2.53 \\
+2 & 1.15 & $2.1\times$ & 3.50 & 0.96 \\
+3 & 0.95 & $2.5\times$ & 3.55 & 0.44 \\
+4 & 0.81 & $2.9\times$ & 3.34 & 0.66 \\
+\bottomrule
+\end{tabular}
+\end{table}
+% source: docs/benchmarks/scaling.md.
+
+\paragraph{Physical machines} On Set~A, a script mixing a process-pool map,
+\texttt{joblib}, NumPy and pandas took 13.3--14.6\,s on two laptops against
+17.4--18.1\,s on one (three runs each), with about half its items on the
+second laptop. On Set~B, a parallel map took 4.9--5.4\,s on the Core~i9
+machine with the laptop as a peer against 5.8--6.4\,s alone, with 116 of 256
+items on the peer; a job of about 5\,s is dominated by setup and
+serialisation, so the gain is short of what the core counts allow. These are
+ranges over two or three runs; they show the direction of the emulated
+results on real machines, not their size.
+% source: docs/benchmarks/real-hardware.md (Set A); docs/benchmarks/raw/C_commit_measurements.md (Set B: fca0107, 364b3d9, 42c2426).
+
+\subsection{Ablations}
+\label{sec:res-ablation}
+
+\TBD{One table, one mechanism off at a time, each against the full system on
+the same points: gate off (forced, from RQ1); division by headcount instead of
+measured speed (RQ4 case); local race off \TBD{if run}; full closure push
+against the store-path difference (28.6 against 206.0\,MB above).}
+
+\subsection{RQ5: Scale from 2 to 33 machines}
+\label{sec:res-scale}
+
+\TBD{From docs/paper/ccpe/generated/scale-summary.tex and scale-speedup.pdf,
+scale-throughput.pdf, scale-join.pdf (cloud zone, lan profile; cable at 16
+peers): tasks per second, speed-up and parallel efficiency against plain,
+weak-scaling time per peer and cold-join time for PipedPeer, Ray and Dask at
+each $N$; state the measured range as the claim's range.}
+
+\subsection{Design space: division policies in simulation}
+\label{sec:res-sim}
+
+\TBD{From bench/division-sim/results/summary.md, labelled as simulation:
+worst-case regret of admission with submitter racing against pull-only
+division (1.54$\times$ against 18.6$\times$), the simulated alternatives
+P6/P6S, and the partial validation (straggler convergence not reproduced).}

@@ -1,0 +1,289 @@
+% ============================================================
+\section{Design}
+\label{sec:design}
+
+\subsection{Goals and architecture}
+
+PipedPeer has four goals. \textbf{(G1)} The script runs unchanged.
+\textbf{(G2)} No machine is special: there is no head node, scheduler or
+registry, and every machine both submits and works. \textbf{(G3)}
+Distribution never changes the result. \textbf{(G4)} Distribution is declined
+when it is not expected to pay; how often that expectation is right is
+measured in Section~\ref{sec:results}, not assumed.
+
+Every machine runs one daemon, and the command-line client is short-lived. A
+job's life has six steps. (1) The client scans the script's imports and
+builds or reuses its environment. (2) It places the job on a machine, by
+default the submitting one, and leases a slot there. (3) It sends only the
+store paths that machine lacks, then the workspace. (4) The worker runs the
+script in a sandbox with the interception package on the interpreter's path.
+(5) Parallel calls inside the script may be divided among peers that hold the
+same environment. (6) Output is streamed back, and changed files are
+synchronised to the submitter. Whole-job placement uses hard filters
+(architecture, GPU, free memory and cores) and a hand-weighted score of load
+and capacity computed in the submitting client, with a three-phase lease
+(accept, commit, complete) renewed by the submitter.
+Figure~\ref{fig:arch} shows the components and Fig.~\ref{fig:seq} one
+substituted call.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize, box/.style={draw, rounded corners=2pt, align=center, minimum height=7mm, inner sep=3pt}, grp/.style={draw, dashed, rounded corners=4pt, inner sep=6pt}, >=stealth]
+\node[box] (script) at (0,0) {unmodified script\\+ interception package};
+\node[box] (pool0) at (5.4,0) {local worker\\processes};
+\node[box] (cli) at (0,-1.4) {client: placement,\\closure build};
+\node[box] (d0) at (0,-2.8) {daemon: division\\plan, fitted rates};
+\node[box] (store0) at (5.4,-2.8) {Nix store};
+\node[grp, fit=(script)(cli)(d0)(pool0)(store0), label={[font=\footnotesize]above:submitter $m_0$}] (g0) {};
+\node[box] (d1) at (10.0,0) {daemon};
+\node[box] (w1) at (12.4,0) {worker\\processes};
+\node[box] (s1) at (11.2,-1.3) {Nix store};
+\node[grp, fit=(d1)(w1)(s1), label={[font=\footnotesize]above:peer $m_1$}] (g1) {};
+\node[box] (d2) at (10.0,-3.2) {daemon};
+\node[box] (w2) at (12.4,-3.2) {worker\\processes};
+\node[grp, fit=(d2)(w2), label={[font=\footnotesize]below:peer $m_k$}] (g2) {};
+\draw[->] (script) -- node[right]{run} (cli);
+\draw[->] (cli) -- node[right]{job} (d0);
+\draw[<->] (script) -- node[above]{head, local share} (pool0);
+\draw[<->] (script.west) to[out=200, in=160] node[left]{map parts} (d0.west);
+\draw[<->] (d0.north east) -- node[above, sloped, pos=0.35]{parts, results} (d1.west);
+\draw[<->] (d0.south east) -- node[below, sloped, pos=0.8]{parts, results} (d2.west);
+\draw[->, dashed] (store0.east) -- node[above, sloped, pos=0.55]{missing store paths} (s1.west);
+\draw[->] (d1) -- (w1);
+\draw[->] (d2) -- (w2);
+\end{tikzpicture}
+\caption{Architecture. Every machine runs the same daemon; the submitter is
+the machine where the user runs the script. Map parts and results travel
+between daemons over authenticated QUIC links; store paths a peer lacks are
+pushed in the background, outside any call.}
+\label{fig:arch}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize, >=stealth, msg/.style={->}]
+\foreach \x/\name in {0/script and interception, 3.4/local processes, 6.8/submitter daemon, 10.2/peer daemon}{
+  \node[draw, rounded corners=2pt, minimum width=2.6cm, minimum height=6mm] at (\x,0) {\name};
+  \draw[gray] (\x,-0.3) -- (\x,-6.6);
+}
+\draw[msg] (0,-0.8) -- node[above]{head: $h$ items} (3.4,-0.8);
+\draw[msg] (3.4,-1.3) -- node[above]{results, $c$ measured} (0,-1.3);
+\node[align=left, anchor=west, fill=white] at (-1.3,-1.9) {$n\,c < \theta$? stay local};
+\draw[msg] (0,-2.5) -- node[above]{tail, $c$} (6.8,-2.5);
+\node[align=left, anchor=west, fill=white] at (6.95,-2.9) {plan: Algorithm~\ref{alg:split}};
+\draw[msg] (6.8,-3.6) -- node[above]{part $w_1$} (10.2,-3.6);
+\draw[msg] (0,-3.9) -- node[above]{queue items} (3.4,-3.9);
+\draw[msg] (10.2,-4.6) -- node[above]{results of $w_1$} (6.8,-4.6);
+\node[anchor=west, fill=white] at (3.5,-5.2) {idle local process re-runs a late part};
+\draw[msg] (6.8,-5.8) -- node[above]{first result per item} (0,-5.8);
+\node[anchor=west, fill=white] at (-1.3,-6.3) {receipt: choice, estimate, floor, plan};
+\end{tikzpicture}
+\caption{One substituted map call. The head runs locally and yields the cost
+of one item; below the floor the call ends there. Above it, the submitter's
+daemon divides the tail, the local processes keep taking items, and the first
+result for each item is kept.}
+\label{fig:seq}
+\end{figure*}
+
+\subsection{Transparent interception}
+\label{sec:intercept}
+
+A Python package embedded in the binary is placed on the interpreter's path
+so that it is imported before the user's first line, and each library is
+patched on its first import rather than at start-up
+(Section~\ref{sec:lessons} gives the measured reason). The substituted primitives are
+\texttt{multiprocessing} and \texttt{concurrent.futures} maps,
+\texttt{joblib}, pandas grouping, joining and chunked reading, and NumPy
+matrix products and decompositions. Every substituted call falls back to the
+original on any exception. A map kernel travels as source when it is a
+module-level function, including one defined in \texttt{\_\_main\_\_}, or by
+value through cloudpickle~\cite{cloudpickle} when it is a lambda or closure; a
+kernel that cannot be serialised runs locally. pandas grouping and joining
+hash rows by key, so each key is complete on one machine and every
+aggregation is exact without a combiner.
+
+\subsection{The gate: deciding whether a call leaves the machine}
+\label{sec:gate}
+
+\paragraph{The break-even rule} Consider a map whose remaining $n$ items each
+cost $c$ seconds on the submitter, which runs $p_0$ worker processes. Locally the
+items take about $T_{\mathrm{loc}} = nc/p_0$. Distributed over a set of devices
+(the submitter's process pool, or a peer's), device $i$ finishes a share of
+$w_i$ items at $o_i + w_i/r_i$, where the setup $o_i$ covers starting its
+workers and receiving whatever environment it lacks, and the effective rate
+$r_i$ (Eq.~\ref{eq:rate}) includes moving the items' bytes. Distribution pays
+when the makespan $T$ of the best division is below $T_{\mathrm{loc}}$.
+Because the submitter keeps working, a device shortens the run only if it can
+start before the local processes would have finished:
+\begin{equation}
+\label{eq:breakeven}
+s_i + \frac{E_i}{B_i} \;<\; \frac{n\,c}{p_0}
+\quad\Longleftrightarrow\quad
+c \;>\; \frac{p_0}{n}\Bigl(s_i + \frac{E_i}{B_i}\Bigr),
+\end{equation}
+with $s_i$ the worker start-up, $E_i$ the environment bytes device $i$ lacks
+and $B_i$ the bandwidth to it. The per-item computation must exceed the
+per-item share of start-up and missing environment; what the device then
+contributes is bounded by its effective rate, in which the transfer term
+$\beta/B_i$ appears, and when $\beta/B_i$ is comparable to $c$ the device adds
+little beyond the cost of serialising items for it. The rule is not new in spirit (Section~\ref{sec:related}); what
+PipedPeer adds is an estimate of its terms that is cheap enough to make on
+every call of an unmodified program.
+
+\paragraph{How each term is estimated} PipedPeer evaluates the rule in three
+places.
+\begin{enumerate}
+\item \emph{Computation, by a measured head.} A map of $N \le 4$ items stays
+local. Otherwise the submitter runs a head of $h = \max(4,\min(p_0, \lfloor N/2 \rfloor))$ items on
+its own processes, which yields $c$ and part of the result. If the remaining
+work $n\,c$, with $n = N-h$, is below a dispatch floor $\theta$ (0.5\,s by default), the
+call stays local. The floor stands for the fixed cost of one dispatch, which
+the per-part model below does not see.
+% source: src/internal/nixgen/shim/pipedpeer_shim/pool.py (_run: 4-item limit, head size, floor); core.py (PIPEDPEER_POOL_MIN_WORK = 0.5).
+\item \emph{Start-up and transfer, by fitted rates.} Above the floor, the
+daemon plans shares from per-device rates fitted by least squares to the
+parts each device has returned (time $=$ setup $+$ items/rate, per device and
+function) and divides the tail by Algorithm~\ref{alg:split}. A device whose
+setup reaches the makespan is dropped, so a plan may keep everything local.
+A peer with no measurement starts from a prior based on its core count.
+\item \emph{Missing environment, by exclusion.} Only peers that already hold
+the script's closure are offered items; a peer that lacks it receives the
+closure in the background (Section~\ref{sec:env}) and joins later calls. The
+term $E_i/B_i$ is therefore paid outside the map rather than estimated inside
+it.
+\end{enumerate}
+Algorithm~\ref{alg:gate} summarises the gate. The same head-and-floor gate
+applies to \texttt{joblib}; NumPy and pandas
+operations use the inequality of Section~\ref{sec:cost}. Each decision is
+written to the run's receipt with its choice, the estimated work, the floor
+in force and the item count, and the daemon's plan adds its predicted makespan
+and the best single device's time (Section~\ref{sec:impl}).
+
+
+\begin{algorithm}[t]
+\caption{The gate for one substituted map of $N$ items}
+\label{alg:gate}
+\begin{algorithmic}[1]
+\If{$N \le 4$ \textbf{or} the kernel cannot be serialised}
+  \State run all items locally; record \emph{local}; \Return
+\EndIf
+\State $h \gets \max(4, \min(p_0, \lfloor N/2 \rfloor))$; run $h$ items locally; $c \gets$ mean time per item
+\State $n \gets N - h$
+\If{$n\,c < \theta$}
+  \State run the $n$ items locally; record \emph{local} with estimate $n c$ and floor $\theta$; \Return
+\EndIf
+\State $D \gets$ submitter pool $\cup$ peers that hold the closure; plan shares by Algorithm~\ref{alg:split}
+\State local processes and peers take items from one queue; an idle local process re-runs a late remote part
+\State keep the first result per item; record \emph{distributed}, the plan's makespan and the best single device
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{The local path stays open} Above the floor the call does not hand
+the tail over. The submitter's processes and the peers take items from one
+queue; when the local processes run dry while a remote part is still in
+flight, an idle local process re-runs that part, the first result for each
+item is kept, and the losing copy is cancelled. A slow, failing or absent
+peer therefore costs at most the time the local processes would have needed
+anyway, plus the overhead of dispatching. Whether that overhead is small
+enough in practice is what Section~\ref{sec:results} measures.
+
+\paragraph{Alternatives considered} \emph{Always distribute when asked}, as
+Ray and Dask do, leaves the decision to the user; RQ2 measures its cost.
+\emph{A static threshold on item count or payload} ignores the cost of an
+item, which varies by orders of magnitude between calls of one program.
+\emph{Offline calibration} per application~\cite{bystrov2024resource} needs a
+benchmark run before the real one and goes stale when a peer is busy.
+\emph{Pull-only self-scheduling} without admission avoids a model but lets a
+slow or far peer hold the last items; in simulation its worst-case regret was
+far higher than admission with a local race (Section~\ref{sec:res-sim}). The
+measured head costs nothing extra, because its results are part of the answer.
+
+\subsection{Dividing a map among devices}
+\label{sec:split}
+
+Each device $i$ is modelled by a setup time $o_i$ and an effective rate
+\begin{equation}
+\label{eq:rate}
+r_i = \Bigl(\frac{1}{\lambda_i} + \frac{\beta}{B_i}\Bigr)^{-1},
+\end{equation}
+where $\lambda_i$ is its measured throughput in items per second ($r_i =
+\lambda_i$ for the local device). For $W$ items the makespan $T$ is the root of
+\begin{equation}
+\label{eq:makespan}
+\sum_i \max(0,\,T-o_i)\,r_i = W ,
+\end{equation}
+which is piecewise linear and increasing in $T$ and is solved by walking its
+breakpoints. A device with $o_i \ge T$ cannot start before the others finish
+and is dropped; dropping it raises $T$, so the rule is applied until the set
+settles (Algorithm~\ref{alg:split}). This is the classical division for
+uniform machines~\cite{graham1969bounds,hochbaum1988uniform} with a setup
+term. The fit excludes each device's first part for a function, because that
+part carries one-time costs (starting the worker processes, loading the
+kernel); those costs are therefore not in the prediction, and the floor and
+the local race bound their effect. \TBD{one sentence from the 8:2:1
+diagnosis (docs/benchmarks/split-diagnosis.md) on what this exclusion costs,
+and whether the shipped division changed.}
+% source: src/internal/daemonapi/poolrates.go (least-squares fit; first part skipped; core-count prior); src/internal/schedule/schedule.go (Compute drops devices whose setup reaches the makespan).
+
+\begin{algorithm}[t]
+\caption{Dividing $W$ items among devices}
+\label{alg:split}
+\begin{algorithmic}[1]
+\State $D \gets$ devices with a rate and enough memory for the working set
+\Repeat
+  \State $T \gets$ root of $\sum_{i\in D}\max(0,T-o_i)\,r_i = W$
+  \State $X \gets \{\, i \in D : o_i \ge T \,\}$; \quad $D \gets D \setminus X$
+\Until{$X = \emptyset$}
+\State $w_i \gets \lfloor (T-o_i)\,r_i \rceil$ for $i\in D$; return shares below a minimum to the others
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Numerical operations}
+\label{sec:cost}
+
+NumPy and pandas operations are gated by a cost inequality. With $\phi$
+operations and $\rho$ link crossings per byte, bandwidth $\bar{B}$ to the
+group, local and per-machine remote throughput $F_0$ and $F_1$, and $K$
+machines holding the environment (the submitter included), divisible work moves only when its time
+per byte is lower on the cluster:
+\begin{equation}
+\label{eq:cost}
+\frac{\phi}{F_0} \;>\; \frac{\rho}{\bar{B}} \;+\; 1.3\,\frac{\phi}{F_1 K} .
+\end{equation}
+Payload size cancels, so size enters as separate rules: at least two
+machines and 32\,MiB, and pandas work below 8\,FLOP/B stays local up to
+512\,MiB. Indivisible work (a singular value decomposition) moves when its
+transfer costs under half the local time. The factor 1.3 and the throughput
+constants are coarse, hand-set values that we did not calibrate across
+hardware; on the machines we tested, local BLAS outruns a CPU cluster's
+transport, so dense products stay local.
+% source: src/internal/nixgen/shim/pipedpeer_shim/numpy_ops.py (gate, x1.3); transfer.py (pandas, x1.3).
+
+\subsection{Environment reproduction}
+\label{sec:env}
+
+The client resolves the script's imports to packages and builds a Nix closure
+from a flake pinned to an exact package-set revision, so a store path names
+the same environment on every machine. Before uploading, the client asks
+whether the target can already run the closure and otherwise sends only the
+store paths it lacks. The worker then pushes the closure in the background to
+peers that cannot yet run it; between daemons the push is a binary cache
+produced and imported by Nix itself and signed with the sending node's key.
+Closures go only to peers of the same architecture; a peer of another
+architecture receives the package list and builds its own environment once.
+
+\subsection{Degradation, security and operation}
+\label{sec:ft}
+
+Map parts fill a result table in which the first result for each item is
+kept, idle local processes re-run any part not yet returned, and the call
+returns once every item is covered, so an unresponsive cluster degrades to a
+local pool. A failed peer is skipped, a dead worker process is respawned, and
+a failed job is rescheduled with back-off. The submitter of a parallel script
+remains a single point of failure. The trust boundary is the group: anyone
+holding the shared secret is a member, links are authenticated by node keys,
+closures are signed, and each job runs in an unprivileged
+\texttt{crun}~\cite{crun} container with a memory ceiling. Authorisation is
+one shared secret, so PipedPeer suits machines whose owners trust one
+another, not open volunteer computing. Each run ends with a line that splits
+its time between the script and PipedPeer and says where its items ran.

@@ -1,0 +1,38 @@
+% ============================================================
+\section{Threats to validity and limitations}
+\label{sec:threats}
+
+\paragraph{External validity} The machines are cloud virtual machines and
+containers, not a group's desktops and laptops; home links are emulated by
+bandwidth shaping, with real wide-area latency only in the regions layout.
+Physical machines appear only as a sanity check of the direction of the
+results. The gate is measured on sets of four or five machines; scale is measured
+separately from 2 to 33 machines in one cloud zone, and no claim extends
+beyond that range or to machines spread over many sites. The workloads are CPU-bound maps
+and library calls; GPU work and long-lived services are not covered.
+
+\paragraph{Internal validity} The emulated lab shares one host, so quotas
+emulate machine sizes but not per-core speed or memory bandwidth, and
+background load can inflate wall times; arms run in shuffled order to spread
+such drift. The cloud runs share a provider's network with other tenants.
+\TBD{state run-to-run variation observed per platform.}
+
+\paragraph{Construct validity} Correctness of the gate is judged against two
+static choices, plain local and forced distribution over the whole set; a
+choice of a subset of peers is not an arm, so a gate that should have used
+only some peers is judged by the best of the two. The tolerance $d$ is fixed
+before the runs and shared with the division simulation. The Ray and Dask
+ports are idiomatic, not tuned per point; a tuned port could do better, but
+a user would then have to make the decision the gate automates.
+
+\paragraph{Conclusion validity} Five repetitions per arm (ten on two points)
+bound the precision of each median; accuracy and slower-than-local fractions
+carry Wilson intervals, and points with failed or too few runs are excluded
+and listed rather than imputed.
+
+\paragraph{Limitations of the system} Only Python on Linux is supported. The
+gate's constants (the floor, the factor 1.3, the throughput constants of
+Eq.~\eqref{eq:cost}) are hand-set. One-time worker costs are not in the
+division model (Section~\ref{sec:split}). The submitter of a parallel script
+is a single point of failure. Authorisation is one shared secret, so the
+system suits mutually trusting machines only.

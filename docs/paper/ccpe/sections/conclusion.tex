@@ -1,0 +1,17 @@
+% ============================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+Running unmodified Python on a group's spare machines pays only when the
+runtime can decline. PipedPeer makes that decision per call, from a short
+local measurement, a fitted division model and a local path that stays open,
+and ships only the environment a peer lacks. \TBD{headline results: gate
+accuracy and regret; Ray and Dask slower-than-local fractions; adoption
+effort; the measured scale range.}
+
+Our aim beyond this paper is an alternative to Ray-style frameworks for
+unmodified Python. The steps it needs are a division model that learns
+per-machine one-time costs, a calibration of the numerical gate across
+hardware, shared state and task graphs beyond maps and library calls,
+measurements beyond the range reported here, and a study on a group's own
+machines rather than cloud machines with shaped links.

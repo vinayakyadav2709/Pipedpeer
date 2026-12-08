@@ -1,0 +1,128 @@
+% ============================================================
+\section{Related work}
+\label{sec:related}
+
+\paragraph{When distribution does not pay} COST~\cite{mcsherry2015cost}
+defines the configuration a parallel platform needs before it beats a
+competent single thread and finds that many published systems never do;
+PipedPeer applies the same local-versus-distributed comparison at run time,
+per call, and declines when local wins. Task Bench~\cite{slaughter2020taskbench}
+measures, across fifteen programming systems on a supercomputer, the minimum
+effective task granularity (METG). METG is measured with one environment
+installed everywhere; PipedPeer's break-even grain also contains the bytes of
+missing environment over home-grade links and is decided per call. The Import
+Tax~\cite{pittala2026importtax} measures the import cost of the most
+downloaded Python packages across interpreter versions; that cost is paid by
+every fresh worker process, and the gate has to count it before it ships work.
+Bystrov et~al.~\cite{bystrov2024resource} predict speed-up from small
+benchmarks to pick a cloud configuration once per application; PipedPeer
+chooses, per call, between local execution and a set of peers from rates it
+measures while running. Dugr\'e et~al.~\cite{dugre2023dask} compare Dask and
+Spark on a dedicated cluster, where distributing is assumed; we compare both
+Ray and Dask against plain local execution on a group's machines.
+
+\paragraph{Unmodified or lightly modified Python} Ray ships a drop-in
+\texttt{multiprocessing.Pool} and a \texttt{joblib} back end, and
+Modin~\cite{petersohn2020modin} provides distributed pandas behind the pandas
+interface; each needs a changed import and a running cluster.
+Fiber~\cite{zhi2020fiber} replaces \texttt{multiprocessing} with processes on a
+cluster manager. PyWren~\cite{jonas2017pywren} and
+Lithops~\cite{sampe2021lithops} run maps on serverless functions, and Arjona
+et~al.~\cite{arjona2023transparent} run unmodified \texttt{multiprocessing}
+applications, shared state included, on them. Parsl~\cite{babuji2019parsl} and
+funcX~\cite{chard2020funcx} turn decorated functions into tasks on configured
+remote resources. All of these need a provisioned back end, and none decides
+per call whether distributing is worth it. Arjona et~al.'s system is the
+closest in intent; PipedPeer differs in needing no back end beyond the peers,
+in shipping the environment to them, and in declining.
+
+\paragraph{Offloading with a cost decision} Mobile offloading decides per
+call whether to move work: MAUI~\cite{cuervo2010maui} and
+CloneCloud~\cite{chun2011clonecloud} move work off a phone when a cost model
+predicts a gain, and COMPSs-Mobile~\cite{lordan2016compssmobile,lordan2017compssmobile}
+gates offload of transparently parallelised Android tasks on a time, energy
+and cost model. These systems need a task interface or an annotated program
+and pre-provisioned remote resources; PipedPeer intercepts unmodified Python
+at import time and ships the missing environment itself. Offload
+Annotations~\cite{yuan2020offload} map NumPy and scikit-learn calls to GPU
+kernels with few or no code changes; they offload to one local accelerator,
+where neither start-up nor environment transfer arises. Jay~\cite{silva2023jay}
+is a framework for prototyping and comparing offloading policies written
+against its interface; PipedPeer runs unmodified programs under one policy and
+measures that policy's accuracy. Edge-computing studies weigh transmission
+against local computation~\cite{deng2023}, partial against all-or-nothing
+offloading~\cite{yong2023}, learned policies~\cite{he2024} and topology-aware
+placement~\cite{zhao2023}.
+
+\paragraph{A group's own machines} Condor~\cite{litzkow1988condor} scavenged
+idle workstations, and SETI@home~\cite{anderson2002seti} and
+BOINC~\cite{anderson2004boinc} harvest volunteers' machines for specific
+projects. Personal volunteer computing~\cite{lavoie2019personal} names the
+setting of a user's and their community's own devices, and
+Pando~\cite{lavoie2019pando} parallelises a JavaScript stream map over
+whichever browsers join, with no decision to stay local. Femto
+clouds~\cite{habak2015femto} pool co-located mobile devices behind a
+controller, and ad hoc clouds~\cite{mcgilvary2015adhoc} harvest unreliable
+machines through a BOINC server and virtual-machine images. prima.cpp~\cite{li2026prima}
+selects which home devices serve one large language model; PipedPeer selects
+for arbitrary Python maps and may select none.
+
+\paragraph{Dividing work among machines of different speeds} Dividing
+divisible work among machines of different speeds is scheduling on uniform
+machines~\cite{graham1969bounds,hochbaum1988uniform}. Factoring~\cite{hummel1992factoring}
+self-schedules loop iterations in shrinking batches; RUMR~\cite{yang2003rumr}
+and $\alpha$-self-scheduling~\cite{yang2004alpha} send a first, speed-weighted
+share and self-schedule the rest. LB-BSP~\cite{chen2020lbbsp} and
+Cannikin~\cite{nie2024cannikin} size each worker's share of a training step
+to its measured speed. MapReduce backup tasks~\cite{dean2004mapreduce},
+LATE~\cite{zaharia2008late} and Dolly~\cite{ananthanarayanan2013dolly} copy
+slow or small tasks. PipedPeer claims none of these shapes. It adds a setup
+term that includes the environment a peer lacks, lets the submitting machine
+race late parts because it is the one machine certain to hold the
+environment, and allows the plan to contain no peer at all.
+
+\paragraph{Shipping environments} Nix~\cite{dolstra2004nix,dolstra2006thesis}
+and Guix~\cite{courtes2013guix} name each build by a hash of its inputs, so a
+store path is a stable name for an environment; Spack~\cite{gamblin2015spack}
+targets HPC software stacks, and container
+images~\cite{merkel2014docker,kurtzer2017singularity} ship whole file systems.
+Starlight~\cite{chen2022starlight} redesigns container provisioning for
+high-latency, low-bandwidth links, and DADI~\cite{li2020dadi} fetches image
+blocks on demand, optionally from peers, in a data centre. The Kubernetes
+ImageLocality plugin~\cite{kubernetes2026imagelocality} prefers nodes that
+already hold a pod's images but does not weigh transfer time against the job.
+PipedPeer sends only the store paths a peer lacks and lets the gate count
+those bytes before deciding to ship.
+
+Table~\ref{tab:cmp} summarises the comparison. Its entries come from the
+published designs, not from our measurements.
+
+\begin{table*}[t]
+\centering
+\caption{Systems that run Python or similar work on other machines, from their
+published designs.}
+\label{tab:cmp}
+\footnotesize
+\begin{tabularx}{\textwidth}{L{3.0cm} L{3.2cm} L{3.4cm} X L{2.6cm}}
+\toprule
+\textbf{System} & \textbf{Program change} & \textbf{Back end to provision} &
+\textbf{Environment on workers} & \textbf{Declines per call} \\
+\midrule
+Ray~\cite{moritz2018ray} & import or API change & head and worker nodes &
+installed on every node, or a per-job pip list & no \\
+Dask~\cite{rocklin2015dask} & import or API change & scheduler and workers &
+installed on every node, or a worker plugin & no \\
+Lithops, Arjona et~al.~\cite{sampe2021lithops,arjona2023transparent} &
+changed import; none for Arjona et~al. & cloud account, serverless functions &
+runtime image prepared in advance & no \\
+Parsl, funcX~\cite{babuji2019parsl,chard2020funcx} & decorators &
+configured executors or endpoints & installed in advance & no \\
+COMPSs-Mobile~\cite{lordan2016compssmobile} & task interface file &
+pre-provisioned remote resources & installed in advance & yes, cost model \\
+Pando~\cite{lavoie2019pando} & program written as a stream map (JavaScript) &
+volunteers' browsers & sent with the page & no \\
+PipedPeer & none & peers running the daemon & missing Nix store paths sent
+peer to peer & yes, measured \\
+\bottomrule
+\end{tabularx}
+\end{table*}

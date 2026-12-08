@@ -1,0 +1,226 @@
+% ============================================================
+\section{Evaluation method}
+\label{sec:method}
+
+We ask four questions.
+\textbf{RQ1:} How often does the gate choose correctly between local and
+distributed execution, and what does a wrong choice cost?
+\textbf{RQ2:} On the same points, how often are idiomatic Ray and Dask, which
+never decline, slower than plain local Python?
+\textbf{RQ3:} What does each system ask of the user to run the same workloads?
+\textbf{RQ4:} What does each mechanism contribute, and what do interception,
+declining and environment shipping cost?
+\textbf{RQ5:} How do task throughput, strong and weak scaling, and joining
+cold machines behave from 2 to 33 machines, against Ray and Dask?
+
+\subsection{Platforms}
+\label{sec:platforms}
+
+Every result is labelled with its platform. No result from one platform is
+pooled with another.
+
+\paragraph{Emulated lab} Ubuntu containers with \texttt{systemd} and
+\texttt{ssh} on one host with 16 hardware threads and 13\,GB of memory. Each
+container has a CPU quota: the submitter 2 CPUs, the \emph{uneven} peers 4, 2
+and 1, the \emph{even} peers three of 2; one set runs at a time. Links are
+shaped by the same script as on the cloud platform. Results from this
+platform are \emph{emulated}: quotas emulate machine sizes but not per-core
+speed, and all containers share one memory system.
+% source: plan in the rehearsal step; confirm quotas, memory and delays against docs/benchmarks/rehearsal-1b.md in pass 2.
+
+\paragraph{Cloud regions with shaped links} Virtual machines on Google
+Cloud (\texttt{t2d} family, Ubuntu~24.04): the submitter a
+\texttt{t2d-standard-4}; the uneven set \texttt{t2d-standard-8}, \texttt{-4},
+\texttt{-2} and \texttt{-1}; the even set three \texttt{t2d-standard-4}. Two
+layouts: \emph{zone}, with all machines in one zone, and \emph{regions}, with
+the submitter and the largest peer in \texttt{us-central1} and the others in
+\texttt{us-east1} and \texttt{us-west1}, all on internal addresses of one
+virtual network. The regions supply real wide-area latency; bandwidth is
+shaped. These are real machines with emulated home links; we label them so.
+\TBD{confirm machine types, layouts and any quota fallback from
+docs/benchmarks/gcp-1b.md.}
+
+\paragraph{Link profiles} \emph{lan}: unshaped. \emph{fibre}: egress limited
+to 100\,Mbit/s. \emph{cable}: egress limited to 20\,Mbit/s. In the emulated
+lab and in the zone layout, one-way delay is added (\TBD{20}\,ms for fibre,
+\TBD{30}\,ms for cable) to stand in for the latency the regions layout has
+naturally. Each machine's shaping is logged before the first run of a
+profile, and a raw throughput check confirms the cap.
+% source: scripts/campaign/gcp/shape.sh (profiles); delays per the rehearsal plan, to confirm.
+
+Table~\ref{tab:platforms} gives the hardware and software of each platform.
+
+\begin{table*}[t]
+\centering
+\caption{Platforms, hardware and software. Every result names its platform.}
+\label{tab:platforms}
+\footnotesize
+\begin{tabularx}{\textwidth}{L{2.6cm} X X X}
+\toprule
+ & \textbf{Emulated lab} & \textbf{Cloud regions (shaped links)} & \textbf{Physical sets A and B} \\
+\midrule
+Machines & containers with CPU quotas: submitter 2; uneven 4, 2, 1; even $3\times2$ &
+\texttt{t2d}: submitter \texttt{-4}; uneven \texttt{-8}, \texttt{-4}, \texttt{-2}, \texttt{-1}; even $3\times$\texttt{-4}; scale: up to 32 \texttt{t2d-standard-2} peers &
+A: Ryzen~7 5800H (14\,GiB), Core i5-13420H (15.3\,GiB); B: 20-core Core i9 (13th gen.), Ryzen laptop \\
+Host CPU / memory & \TBD{host CPU model}, 16 threads, 13\,GB & AMD EPYC (\texttt{t2d}) \TBD{generation}, 4\,GB per vCPU & as above \\
+OS, kernel & \TBD{} & Ubuntu 24.04, \TBD{kernel} & Fedora 43/44 \\
+Python, NumPy, pandas & \TBD{from versions.csv} & \TBD{from versions.csv} & \TBD{} \\
+Ray, Dask & \TBD{} & \TBD{} & not run \\
+Nix package set & \TBD{revision} & \TBD{revision} & \TBD{} \\
+Links & lan unshaped; fibre 100\,Mbit/s, cable 20\,Mbit/s egress, added one-way delay \TBD{20/30}\,ms & zone: as lab; regions: real inter-region latency (\TBD{RTT}) with the same caps & A: Tailscale path, 6--8\,ms round trip; B: home link about 54\,Mbit/s \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+% source: rehearsal-1b.md, gcp-1b.md, versions.csv of each run (pass 2); docs/benchmarks/real-hardware.md (A, B).
+
+\paragraph{Physical machines} As a sanity check outside emulation we report
+earlier runs on two sets of physical machines: \emph{Set~A}, two laptops in
+different homes (an AMD Ryzen~7 5800H and an Intel Core i5-13420H) joined
+over a Tailscale path with a 6--8\,ms round trip; and \emph{Set~B}, a 20-core
+13th-generation Intel Core i9 machine with the Ryzen laptop as peer. These
+are two or three runs per configuration; they do not enter RQ1 or RQ2.
+% source: docs/benchmarks/real-hardware.md; docs/benchmarks/raw/C_commit_measurements.md.
+
+\subsection{Workloads}
+\label{sec:workloads}
+
+Table~\ref{tab:workloads} lists the workload points. A synthetic map varies
+task grain and total work on a $3\times3$ grid; two payload sizes vary bytes
+per item; two library workloads (\texttt{joblib} with pandas, and
+scikit-learn through \texttt{joblib}) run at their default size and at one
+fifth of it; a NumPy decomposition runs at two sizes; and one point
+reproduces the uneven-machine case of Section~\ref{sec:res-diag}. Sizes are
+calibrated on the submitter so that each point's plain run takes the stated
+local time.
+
+\begin{table}[t]
+\centering
+\caption{Workload points. Local time is the plain run on the submitter.}
+\label{tab:workloads}
+\footnotesize
+\begin{tabularx}{\columnwidth}{L{2.0cm} X c}
+\toprule
+\textbf{Workload} & \textbf{Variation} & \textbf{Points} \\
+\midrule
+Synthetic map & grain 5, 50, 500\,ms $\times$ local time 2, 10, 60\,s & 9 \\
+Payload & 1\,MB and 20\,MB per item at grain 50\,ms, 10\,s & 2 \\
+\texttt{joblib} + pandas & default size and one fifth & 2 \\
+scikit-learn (\texttt{joblib}) & default size and one fifth & 2 \\
+NumPy SVD & two matrix sizes & 2 \\
+Uneven-machine case & 48 items of 48\,ms & 1 \\
+\midrule
+Total & & 18 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+% source: scripts/campaign/experiments.tsv (E23); docs/benchmarks/workloads/workloads.md.
+
+\subsection{Arms}
+\label{sec:arms}
+
+Each point runs under five arms: \emph{plain} (the unchanged script run by the lab's
+Python environment on the submitter alone, outside PipedPeer); \emph{auto} (PipedPeer with its
+gate); \emph{force} (PipedPeer with \texttt{--distribute force});
+\emph{Ray}; and \emph{Dask}. On the uneven set with the fibre profile, the
+synthetic-map points also run a sixth arm, \emph{Ray Pool}, the unchanged map
+on Ray's drop-in \texttt{multiprocessing.Pool}: the least-effort way to use
+Ray. NumPy points run plain, auto and force only, because neither framework
+substitutes NumPy calls.
+
+The Ray and Dask arms are idiomatic ports: one version per workload, written
+as a competent user following each framework's documentation would, with the
+code changes the framework needs and no per-point tuning; batching is chosen
+once by each framework's documented rule. An audit of the ports against
+their documentation, and every change it made, is in the repository.
+Ray and Dask versions are resolved once per campaign and installed on every
+machine; the run used \TBD{Ray x, Dask y}. Ray's head runs on the submitter
+with its CPU and memory limits passed explicitly, because Ray reads the
+host's resources inside a container.
+% source: docs/benchmarks/baseline-fairness.md; scripts/campaign/cluster.sh (Ray head limits); versions.csv of the run.
+
+\subsection{Repetitions and ground truth}
+\label{sec:truth}
+
+Every (set, profile, point, arm) runs five times in shuffled order after one
+warm-up run; the uneven-machine case and the 50\,ms, 10\,s synthetic point
+run ten times. We report medians with 95\% bootstrap confidence intervals.
+
+The gate is judged against measured outcomes, not against its own model. Let
+$d(x) = 0.05\,x + 0.1$\,s be the tolerance at time $x$, and let
+$\mathit{best} = \min(\mathit{plain}, \mathit{force})$ over the medians of a
+point. The gate is \emph{correct} at a point if
+$\mathit{auto} \le \mathit{best} + d(\mathit{best})$; the point is a
+\emph{tie} if $|\mathit{plain} - \mathit{force}| \le d(\min)$, in which case
+either choice is right but the automatic run's own overhead still counts.
+\emph{Regret} is $\mathit{auto}/\mathit{best}$. A system $X$ is \emph{slower
+than local} if $X > \mathit{plain} + d(\mathit{plain})$. A point with a failed
+run in any arm, or with fewer than three successful repetitions in an arm, is
+excluded and listed with its reason. Accuracy and the slower-than-local
+fractions are reported with Wilson 95\% intervals, separately per layout.
+% source: scripts/campaign/analyse_gate.py (definitions); same tolerance as the division simulation (bench/division-sim/results/summary.md, "Decision rule").
+
+\paragraph{Sample size} The claim is that the gate chooses correctly at most
+points. It would change if the lower bound of the 95\% Wilson interval for
+accuracy fell below 0.8. With 18 points on two sets and three profiles (108
+points per platform) and observed accuracy of 0.9 or more, the bound stays
+above 0.8; with 54 points it would be about 0.79. Five repetitions at a run
+variation of 8\% or less give a standard error of the median of about 4\%,
+below the 5\% part of the tolerance. If the run budget forced cuts, they were
+made in a fixed order (even set with fibre, then even set with lan, then
+repetitions from five to three for points whose arms differ by more than
+30\%), never on the uneven set; \TBD{list cuts applied, or none}.
+
+\paragraph{Constants} Table~\ref{tab:params} lists the gate's hand-set
+constants. All runs use the defaults; \TBD{sensitivity of $\theta$ if
+measured, else stated as a threat}.
+
+\begin{table}[t]
+\centering
+\caption{Hand-set constants of the gate, at their defaults in every run.}
+\label{tab:params}
+\footnotesize
+\begin{tabularx}{\columnwidth}{l l X}
+\toprule
+\textbf{Constant} & \textbf{Value} & \textbf{Role} \\
+\midrule
+head minimum & 4 items & maps this small stay local \\
+$\theta$ & 0.5\,s & dispatch floor on remaining work \\
+unmeasured-peer setup prior & 0.05\,s & until a peer has returned a part \\
+numerical margin & 1.3 & factor on remote time in Eq.~\eqref{eq:cost} \\
+numerical size floor & 32\,MiB, 2 machines & below it NumPy work stays local \\
+pandas floor & 8\,FLOP/B up to 512\,MiB & below it pandas work stays local \\
+\bottomrule
+\end{tabularx}
+\end{table}
+% source: pool.py (4, head), core.py:95 (0.5 s), poolrates.go (prior 0.05 s), numpy_ops.py and transfer.py (1.3, floors).
+
+\subsection{Scale experiment}
+\label{sec:method-scale}
+
+For RQ5 a separate set runs in one cloud zone: the submitter
+(\texttt{t2d-standard-4}, also the Ray head) and $N \in \{4, 8, 16, 32\}$ peers
+of type \texttt{t2d-standard-2}, all on the lan profile, with the cable
+profile added at $N=16$. Four workloads: \emph{throughput}, 10{,}000 trivial
+tasks (PipedPeer runs forced here, since the gate declines such work by
+design); \emph{strong scaling}, a fixed total of about 20 CPU-minutes in
+500\,ms tasks; \emph{weak scaling}, about 60\,s of work per peer core; and
+\emph{cold join}, the time from machines existing to the first task finished
+on every peer, starting from an empty Nix store and fresh Ray and Dask
+workers. Arms are plain (strong scaling only, as the speed-up base),
+PipedPeer automatic and forced, Ray and Dask, with three repetitions (five for
+strong scaling at $N=32$). We report medians with 95\% bootstrap intervals,
+speed-up and parallel efficiency against plain, tasks per second and join
+time.
+% source: scale plan (E24); scripts/campaign/e24.sh and analyse_scale.py when landed; confirm in pass 2.
+
+\subsection{Adoption effort}
+\label{sec:method-adoption}
+
+For RQ3 we count, per workload, the script lines each port changes (a diff
+against the original, comments and blank lines excluded), the distinct
+commands a user types per machine and once per group to go from a fresh
+Ubuntu machine with Python to a first distributed result, the ports to open,
+whether every machine needs the same installed environment, and what happens
+when the script imports a new package. The command lists are in the
+repository with the file and line each count comes from.
+% source: docs/benchmarks/adoption-effort.md; scripts/campaign/port-lines.sh, port-lines-code.py.

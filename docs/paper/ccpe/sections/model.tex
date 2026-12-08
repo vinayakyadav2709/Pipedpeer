@@ -1,0 +1,101 @@
+% ============================================================
+\section{System model and running example}
+\label{sec:model}
+
+\paragraph{Machines and links} A group owns machines $m_0, \dots, m_k$; the
+\emph{submitter} $m_0$ is the machine on which the user runs the script, and
+the others are \emph{peers}. Machine $m_i$ runs $p_i$ worker processes and
+reaches the submitter over a link of bandwidth $B_i$. Machines differ in
+speed, and the links may be office or home broadband rather than a
+data-centre network. Every machine runs Linux and the PipedPeer daemon.
+
+\paragraph{Environments} A script's \emph{environment} is the interpreter and
+libraries it imports, built as a Nix \emph{closure}: the set of
+content-addressed \emph{store paths} (directories named by a hash of their
+build inputs) that the program needs. Two machines hold the same environment
+exactly when they hold the same store paths, so the bytes a peer lacks,
+$E_i$, are the sizes of the store paths it does not hold.
+
+\paragraph{Assumptions} (A1) The machines' owners trust one another: any
+member can run code on any other. (A2) Peers may be slow, busy, unreachable or
+fail at any time; the submitter of a script does not fail during its run and
+is the single point of failure. (A3) A substituted call's result must equal
+the result of the original call. (A4) The script is unmodified and is not
+told how many machines exist. (A5) Each machine's quotas and the links' speeds
+are fixed during a run but unknown before it.
+
+\paragraph{The decision} A substituted call over $n$ items, each costing $c$
+seconds on the submitter, either runs locally in about
+$T_{\mathrm{loc}} = n c / p_0$ or is divided among a set $D$ of devices (the
+submitter's process pool and the peers' pools) in makespan $T$, the time at
+which the last device finishes. The gate's task is to choose the option with
+the smaller time without knowing $c$, the peers' rates or $T$ in advance.
+Table~\ref{tab:notation} lists the symbols used in the rest of the paper.
+
+\begin{table}[t]
+\centering
+\caption{Notation.}
+\label{tab:notation}
+\footnotesize
+\begin{tabularx}{\columnwidth}{l X}
+\toprule
+\textbf{Symbol} & \textbf{Meaning} \\
+\midrule
+$m_0$; $m_i$ & submitter; peer $i$ \\
+$p_i$ & worker processes on machine $i$ \\
+$n$; $c$ & items left in a call; seconds per item on the submitter \\
+$h$ & items in the measured head \\
+$\theta$ & dispatch floor (seconds of remaining work) \\
+$T_{\mathrm{loc}}$ & local time of the remaining items, $nc/p_0$ \\
+$D$; $T$ & devices in a plan; makespan of the plan \\
+$W$; $w_i$ & items to divide; share of device $i$ \\
+$s_i$; $E_i$ & worker start-up; environment bytes device $i$ lacks \\
+$o_i$ & setup time of device $i$ in the plan \\
+$\lambda_i$ & measured throughput of device $i$ (items/s) \\
+$\beta$ & bytes per item \\
+$B_i$ & bandwidth between the submitter and device $i$ \\
+$r_i$ & effective rate of device $i$, Eq.~\eqref{eq:rate} \\
+$\phi$; $\rho$ & operations per byte; link crossings per byte (numerical gate) \\
+$F_0$; $F_1$ & local; per-machine remote throughput (numerical gate) \\
+$\bar{B}$; $K$ & bandwidth to the group; machines holding the environment \\
+$d(x)$ & tolerance at time $x$: $0.05\,x + 0.1$\,s \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Running example} Figure~\ref{fig:example} shows the first
+workload of our evaluation (W1), a process-pool map of a CPU-bound function.
+The script contains no PipedPeer code. Run as \texttt{pipedpeer run
+pool\_map.py}, its \texttt{Pool.map} call is substituted: the submitter runs
+a head of the 48 items, measures the cost of one item, and compares the
+remaining work with the floor; whether the call then leaves the machine
+depends on that work and on the peers, as Section~\ref{sec:design} describes.
+The Ray and Dask versions of the same workload change \TBD{17} and \TBD{6}
+lines of code (Section~\ref{sec:res-adoption}).
+% source: docs/benchmarks/workloads/pool_map.py; generated/adoption.tex (W1 changed lines).
+
+\begin{figure}[t]
+\centering
+\begin{minipage}{0.95\columnwidth}
+\footnotesize
+\begin{verbatim}
+import os
+from multiprocessing import Pool
+
+def work(i):
+    acc = 0.0
+    for k in range(1, 60000):
+        acc += (i + k) ** 0.5
+    return acc
+
+if __name__ == "__main__":
+    n = int(os.environ.get("BENCH_ITEMS", "48"))
+    with Pool(8) as p:
+        out = p.map(work, range(n))
+    print(sum(out))
+\end{verbatim}
+\end{minipage}
+\caption{Running example: workload W1, an unmodified process-pool map
+(argument parsing, timing and checking lines simplified).}
+\label{fig:example}
+\end{figure}

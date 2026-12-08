@@ -1,0 +1,28 @@
+% ============================================================
+\section{Implementation}
+\label{sec:impl}
+
+PipedPeer is a single Go binary that acts as client and daemon, with the
+interception package embedded as Python sources. Daemons link with QUIC
+through quic-go, build environments with Nix flakes, and run each job in a
+\texttt{crun} sandbox. The interception package needs only the Python
+standard library; it patches NumPy, pandas, \texttt{joblib} and the
+\texttt{multiprocessing} family only when the script imports them.
+
+Two switches exist for evaluation and for users who want to override the
+gate: \texttt{pipedpeer run --distribute force} skips the head-and-floor and
+numerical gates, and running with interception disabled gives the plain
+interpreter inside the same sandbox. Every run writes a receipt
+(\texttt{.pipedpeer/receipt.json}) with the number of items run locally and
+remotely, the races lost by peers, the peer time wasted on losing copies,
+each part with its device and duration, and one record per gate decision: the
+operation, the choice (local, distributed or forced), the estimated remaining
+work, the floor in force, the item count and the payload size. Parts planned
+by the daemon also carry the plan's predicted makespan and the predicted time
+of the best single device, so that each decision can be compared with what
+happened.
+% source: src/internal/nixgen/shim/pipedpeer_shim/stats.py (receipt); gate fields per docs/paper/ccpe step contract (B1).
+
+The source code, the benchmark harness and every measurement record used in
+this paper are public~\cite{pipedpeerrepo}; Section~\ref{sec:method} names the
+scripts that produce each result.
