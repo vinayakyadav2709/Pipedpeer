@@ -25,6 +25,9 @@ GCP_NAT_PREFIX=pp-lab-nat       # + -<region>
 GCP_ZONE_CENTRAL="${GCP_ZONE_CENTRAL:-us-central1-a}"
 GCP_ZONE_EAST="${GCP_ZONE_EAST:-us-east1-b}"
 GCP_ZONE_WEST="${GCP_ZONE_WEST:-us-west1-b}"
+# The driver's zone, apart from the measured VMs' zones: a later change of
+# GCP_ZONE_CENTRAL (a stockout) must not cut Cloud Shell off from the driver.
+GCP_DRIVER_ZONE="${GCP_DRIVER_ZONE:-us-central1-a}"
 
 # Machines: Ubuntu 24.04, 30 GB pd-balanced, on demand, no external address.
 GCP_IMAGE_FAMILY=ubuntu-2404-lts-amd64
@@ -33,10 +36,15 @@ GCP_DISK_GB=30
 GCP_DISK_TYPE=pd-balanced
 # Cost backstop (--max-run-duration, then deleted): a measured VM gets its
 # planned hours + GCP_BACKSTOP_MARGIN_PCT (pc00: the whole run; see the run
-# plan below); the driver lives from `up` through smoke, run and fetch.
+# plan below). The driver holds every result until the last fetch: it lives
+# 7 days from `up` (smoke, a wait for the OK, the run, slips, fetch), and
+# status warns when less than GCP_DRIVER_WARN_H remain.
 GCP_DRIVER=pp-driver
 GCP_DRIVER_TYPE=e2-standard-2
-GCP_DRIVER_MAX_RUN=96h
+GCP_DRIVER_MAX_RUN=168h
+GCP_DRIVER_WARN_H=24
+GCP_PC00_WARN_H=6       # status warns when pc00's backstop is this close
+GCP_OVERRUN_FACTOR=1.3  # status warns when the run's elapsed time passes plan x this
 GCP_DRIVER_SA=pp-driver   # service account id; role below on the project
 GCP_DRIVER_ROLE=roles/compute.instanceAdmin.v1
 GCP_LAB_USER=lab
@@ -109,6 +117,10 @@ GCP_BACKSTOP_MIN_H=4
 # Cost guard (estimate from VM lifetimes; the bill is the truth).
 GCP_PRICE_VCPU_H_USD=0.0422     # t2d on demand, us-central1, per vCPU hour
 GCP_PRICE_DRIVER_H_USD=0.067    # e2-standard-2
+# per VM-hour on top of the vCPUs: a 30 GB pd-balanced disk (USD 0.10 per
+# GB-month) and the Cloud NAT gateway (USD 0.0014 per VM-hour); NAT traffic,
+# inter-region egress and IAP are not in the estimate (a few USD)
+GCP_PRICE_VM_EXTRA_H_USD="${GCP_PRICE_VM_EXTRA_H_USD:-0.0055}"
 GCP_INR_PER_USD=84
 GCP_COST_STOP_INR="${GCP_COST_STOP_INR:-18000}" # run stops and deletes the VMs above this
 

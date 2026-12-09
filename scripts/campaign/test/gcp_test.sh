@@ -27,15 +27,38 @@ newcase() {
 	for f in instances disks networks subnets firewalls routers addresses images snapshots sas; do : >"$FAKE/$f"; done
 	export FAKE T
 	export PATH="$T/bin:$ORIG_PATH"
+	# a row starts clean: no driver-side switches left over from an earlier
+	# stubcamp row (RP_ON_DRIVER=1 would run driver commands here), own HOME
+	unset RP_ON_DRIVER RP_STATE RP_CAMPAIGN_DIR RP_COST_POLL_S
+	mkdir -p "$T/home"
+	export HOME="$T/home"
 	export LAB_RESULTS="$T/lab" GCP_PROJECT=demo GCP_LOG="$T/gcp.log" GCP_PIN_COMMIT=abc123
 	export GCP_POLL_S=0 GCP_DRIVER_IP=10.80.1.3 GCP_LABPC_SHA256=0000
+	# Cloud Shell side: own settings file, job dir and fetch dir; no waits
+	export RP_ENV_FILE="$T/env" RP_JOBS_DIR="$T/jobs" RP_FETCH_DIR="$T/fetched" RP_RETRY_BASE_S=0 RP_RETRY_CREATE_S=0 RP_POLL_S=0
+	mkdir -p "$FAKE/drvhome"
+	: >"$FAKE/nats"
 	cat >"$T/bin/gcloud" <<'FAKEG'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE/calls"
 zone="" type=""
 for a in "$@"; do case "$a" in --zone=*) zone="${a#--zone=}" ;; --machine-type=*) type="${a#--machine-type=}" ;; esac; done
 case "$1 $2 $3" in
-"config get project") echo demo ;;
+"config get project") if [[ -f $FAKE/project ]]; then cat "$FAKE/project"; else echo demo; fi ;;
+"auth print-access-token"*) [[ -f $FAKE/noauth ]] && { echo "ERROR: (gcloud.auth.print-access-token) no credentialed accounts" >&2; exit 1; } ;;
+"compute ssh"*)
+	# the driver: logged only, or (ssh-exec) the command runs here with the
+	# driver's HOME
+	cmd=""; for a in "$@"; do case "$a" in --command=*) cmd="${a#--command=}" ;; esac; done
+	if [[ -f $FAKE/ssh-exec ]]; then cd "$FAKE/drvhome" && HOME="$FAKE/drvhome" bash -c "$cmd"; exit $?; fi ;;
+"compute scp"*)
+	src="" dst=""
+	for a in "${@:3}"; do case "$a" in --*) ;; *) if [[ -z $src ]]; then src="$a"; else dst="$a"; fi ;; esac; done
+	if [[ $src == *:* ]]; then cp "${src#*:}" "$dst" || exit 1; [[ -f $FAKE/scp-truncate ]] && truncate -s 10 "$dst"
+	else cp "$src" "$FAKE/drvhome/${dst#*:}" || exit 1; fi ;;
+"compute routers nats")
+	case "$4" in list) cat "$FAKE/nats" ;; create) echo "$5" >>"$FAKE/nats" ;; esac ;;
+"services list --enabled") cat "$FAKE/services" 2>/dev/null ;;
 "compute instances list") cat "$FAKE/instances" ;;
 "compute instances create")
 	shift 3
@@ -61,7 +84,8 @@ case "$1 $2 $3" in
 "compute snapshots list") cat "$FAKE/snapshots" ;;
 "iam service-accounts list") cat "$FAKE/sas" ;;
 "compute regions describe") cat "$FAKE/quota-$4" 2>/dev/null ;;
-"compute project-info describe") cat "$FAKE/quota-global" 2>/dev/null ;;
+"compute project-info describe")
+	if [[ "$*" == *commonInstanceMetadata* ]]; then cat "$FAKE/sshkeys" 2>/dev/null; else cat "$FAKE/quota-global" 2>/dev/null; fi ;;
 esac
 exit 0
 FAKEG
@@ -276,7 +300,7 @@ EOF
 	done
 	printf 'echo "id,ip,iperf_mbps,rtt_avg_ms,rtt_mdev_ms,tcp4242,doctor_ok" >"$LAB_RESULTS/network.csv"\n' >"$T/hook-network"
 	printf 'echo "PREFLIGHT pc04 FAIL ram: 3.8 GiB, a worker needs 4 GiB" >"$LAB_RESULTS/preflight.txt"; exit 1\n' >"$T/hook-preflight"
-	export RP_CAMPAIGN_DIR="$S" RP_ON_DRIVER=1 RP_STATE="$T/state" RP_SHAPE_SHOW_CMD=true
+	export RP_CAMPAIGN_DIR="$S" RP_ON_DRIVER=1 RP_STATE="$T/state" RP_SHAPE_SHOW_CMD=true RP_COST_POLL_S=1
 }
 nsteps() { grep -c -- "$1" "$T/steps.log" || true; }
 
@@ -371,9 +395,9 @@ GCP_SCALE_NS="" GCP_LAYOUTS="zone regions" GCP_SETS="uneven even" bash "$GCP/run
 blk="$(awk -F'\t' 'NR > 1 { print $1 "/" $2 }' "$T/camp1" | sort -u | paste -sd' ')"
 np="$(awk -F'\t' 'NR > 1 && $1 == "regions" && $2 == "even"' "$T/camp1" | wc -l)"
 bash "$GCP/run-paper.sh" _inner smoke >>"$T/out" 2>&1
-if [[ $rc == 0 && $blk == "regions/even regions/uneven zone/even zone/uneven" && $np -ge 2 && $(head -1 "$T/camp1") == $'layout\tset\tpcs\tprofile\tdelay_ms' && ! -f $LAB_RESULTS/e23-campaign.tsv ]]; then
-	ok "run writes the E23 campaign file (every layout x set x profile) before the first block; smoke removes it"
-else bad "e23 campaign file" "rc=$rc blocks=[$blk] regions/even profiles=$np head=$(head -1 "$T/camp1") smoke-left=$([[ -f $LAB_RESULTS/e23-campaign.tsv ]] && echo yes)"; fi
+if [[ $rc == 0 && $blk == "regions/even regions/uneven zone/even zone/uneven" && $np -ge 2 && $(head -1 "$T/camp1") == $'layout\tset\tpcs\tprofile\tdelay_ms' && ! -f $LAB_RESULTS-smoke/e23-campaign.tsv ]]; then
+	ok "run writes the E23 campaign file (every layout x set x profile) before the first block; the smoke has none"
+else bad "e23 campaign file" "rc=$rc blocks=[$blk] regions/even profiles=$np head=$(head -1 "$T/camp1") smoke-has=$([[ -f $LAB_RESULTS-smoke/e23-campaign.tsv ]] && echo yes)"; fi
 
 # smoke: e23 gets its one point and one repeat as flags (e23.sh overwrites
 # E23_WORKLOADS from the environment)
@@ -447,12 +471,17 @@ EOF
 echo '{"run_id":"r1"}' >"$LAB_RESULTS/runs.jsonl"
 export RP_LOCAL_RT=fakert RP_LOCAL_LAB_RESULTS="$LAB_RESULTS"
 RUN_PAPER_BACKEND=local bash "$GCP/run-paper.sh" fetch >"$T/out1" 2>&1; rc1=$?
+tar tzf "$(sed -n 's/^PACKED //p' "$T/out1")" >"$T/list1" 2>/dev/null
 sleep 1
 RUN_PAPER_BACKEND=local bash "$GCP/run-paper.sh" fetch >"$T/out2" 2>&1; rc2=$?
 p1="$(sed -n 's/^PACKED //p' "$T/out1")" p2="$(sed -n 's/^PACKED //p' "$T/out2")"
-b1="$(tar tzf "$p1" 2>/dev/null | grep -c '^lab-bundle/MANIFEST.sha256$')" b2="$(tar tzf "$p2" 2>/dev/null | grep -c '^lab-bundle/MANIFEST.sha256$')"
+b1="$(grep -c '^lab-bundle/MANIFEST.sha256$' "$T/list1")" b2="$(tar tzf "$p2" 2>/dev/null | grep -c '^lab-bundle/MANIFEST.sha256$')"
 if [[ $rc1 == 0 && $rc2 == 0 && -n $p1 && -n $p2 && $p1 != "$p2" && $b1 == 1 && $b2 == 1 ]] && ! grep -q 'collect.sh failed' "$LAB_RESULTS/BLOCKERS.md" 2>/dev/null; then
 	ok "fetch twice: two tarballs, each with the lab bundle (collect.sh gets a fresh folder each time)"
+	# M6: the second fetch removes the first tarball and bundle (each holds all results so far)
+	if [[ ! -e $p1 && $(find "$HOME" -maxdepth 1 -name 'pp-results-*' | wc -l) == 1 && $(find "$HOME/Documents/pipedpeer" -maxdepth 1 -name 'lab-bundle-*' | wc -l) == 1 ]]; then
+		ok "fetch twice: only the newest tarball and lab bundle stay on the driver (disk does not fill)"
+	else bad "fetch cleanup" "tarballs=$(find "$HOME" -maxdepth 1 -name 'pp-results-*' | wc -l) bundles=$(find "$HOME/Documents/pipedpeer" -maxdepth 1 -name 'lab-bundle-*' | wc -l)"; fi
 else bad "fetch twice" "rc=$rc1/$rc2 p1=$p1 p2=$p2 bundle=$b1/$b2 blockers=$(cat "$LAB_RESULTS/BLOCKERS.md" 2>/dev/null)"; fi
 touch "$T/collect-fails"
 RUN_PAPER_BACKEND=local bash "$GCP/run-paper.sh" fetch >"$T/out3" 2>&1; rc3=$?
@@ -477,8 +506,8 @@ if [[ $rc == 0 && ! -s $FAKE/calls ]] && awk -v t="$tot" 'BEGIN { exit !(t + 0 >
 else bad "estimate" "rc=$rc calls=$(cat "$FAKE/calls") total=[$tl]"; fi
 cfg="$(bash -c 'source "$1/config.sh"; printf "%s %s %s\n" "$GCP_DRIVER_MAX_RUN" "$GCP_COST_STOP_INR" "$GCP_E23_BUDGET_H"' _ "$GCP")"
 read -r drun cstop ecap <<<"$cfg"
-if [[ $cstop == 18000 ]] && awk -v d="${drun%h}" -v t="$tot" -v c="$ecap" -v e="$(kv e23)" 'BEGIN { exit !(d >= 72 && d >= 1.5 * t && c >= e) }'; then
-	ok "config: driver backstop $drun >= 72 h and >= 1.5 x the plan; E23 cap $ecap h >= the plan's E23; cost stop 18000 INR"
+if [[ $cstop == 18000 ]] && awk -v d="${drun%h}" -v t="$tot" -v c="$ecap" -v e="$(kv e23)" 'BEGIN { exit !(d >= 168 && d >= 1.5 * t && c >= e) }'; then
+	ok "config: driver backstop $drun >= 7 days and >= 1.5 x the plan; E23 cap $ecap h >= the plan's E23; cost stop 18000 INR"
 else bad "config backstops" "driver=$drun stop=$cstop e23cap=$ecap plan=$tot e23=$(kv e23)"; fi
 blk="$(sed -n 's/^PLAN-BLOCK zone uneven hours=\([0-9.]*\).*/\1/p' <<<"$out")"
 bash "$GCP/vms.sh" create uneven zone >/dev/null 2>&1
@@ -540,9 +569,13 @@ else bad "overhead in run" "rc=$rc n=$(nsteps '^overhead') lines e5=$e5l ov=$ov 
 newcase; stubcamp
 printf 'exit 1\n' >"$T/hook-overhead"
 bash "$GCP/run-paper.sh" _inner smoke >"$T/out" 2>&1; rc=$?
-if [[ $rc == 0 && $(nsteps '^overhead .*--repeat 3') == 1 && $(nsteps '^e23 --workloads') == 1 ]] && grep -q 'NOTE .*overhead' "$LAB_RESULTS/BLOCKERS.md"; then
+if [[ $rc == 0 && $(nsteps '^overhead .*--repeat 3') == 1 && $(nsteps '^e23 --workloads') == 1 ]] && grep -q 'NOTE .*overhead' "$LAB_RESULTS-smoke/BLOCKERS.md"; then
 	ok "smoke: a short overhead run (--repeat 3); its failure is a NOTE, E23 still runs"
-else bad "overhead smoke" "rc=$rc ov=$(grep '^overhead' "$T/steps.log") e23=$(nsteps '^e23 --workloads') blockers=$(cat "$LAB_RESULTS/BLOCKERS.md" 2>/dev/null)"; fi
+else bad "overhead smoke" "rc=$rc ov=$(grep '^overhead' "$T/steps.log") e23=$(nsteps '^e23 --workloads') blockers=$(cat "$LAB_RESULTS-smoke/BLOCKERS.md" 2>/dev/null)"; fi
+
+# FIX-5 rows (review of the hand-over): gcp_fix5_rows.sh
+# shellcheck source=scripts/campaign/test/gcp_fix5_rows.sh
+source "$(dirname "${BASH_SOURCE[0]}")/gcp_fix5_rows.sh"
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 ((fail == 0))

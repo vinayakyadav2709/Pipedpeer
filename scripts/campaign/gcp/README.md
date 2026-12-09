@@ -29,22 +29,33 @@ All names, sizes and places are in `config.sh`.
   NAT per region for downloads), ssh only through IAP. Every measured VM has
   `--max-run-duration=<hours>h --instance-termination-action=DELETE`: its
   planned hours plus 50 % (pc00, which lives for the whole run, 64 h; a set's
-  peers their set block's, 17-26 h; the scale peers 11 h); the driver 96 h,
-  from `up` through smoke, run and fetch. `run-paper.sh estimate` prints them.
+  peers their set block's, 17-26 h; the scale peers 11 h); the driver 168 h
+  (7 days), from `up` through smoke, the wait for its check, run and fetch;
+  `status` prints the driver's and pc00's time left and a WARNING line when
+  either is close. `run-paper.sh estimate` prints them.
 
 ## Subcommands
+
+Every command returns within about a minute. `up`, `fetch` and `down` start a
+background job in Cloud Shell (own session, log appended to `~/pp-gcp/<job>.log`,
+one at a time per name); `wait <job>` follows it for up to 80 s and ends with
+`JOB <job> DONE`, `FAILED` or `RUNNING`. The smoke and the run are systemd
+units on the driver. Settings made with `set` live in `~/.pipedpeer-gcp.env`
+and are read by every call; `~/pp-gcp/notes.txt` keeps a short diary.
 
 | Command | What it does | Wall time (estimate) |
 |---|---|---|
 | `run-paper.sh quota` | read-only; `OK`/`LOW` per quota metric with the need and the fallback; exit 2 if any LOW | 1 min |
-| `run-paper.sh up` | APIs, VPC/subnets/firewall/NAT, driver service account, driver VM, checkout at `GCP_PIN_COMMIT`, driver tools, `serve.sh`; ends with `UP-OK` | 15-25 min |
-| `run-paper.sh smoke` | starts the smoke on the driver: pc00 + 2 peers in two regions, cable, GT50_10 x all arms x 1 repeat, E5 once, then deletes the 3 VMs | ~1 h |
+| `run-paper.sh up` | job: APIs, VPC/subnets/firewall/NAT (each checked on its own), driver service account, driver VM, then on the driver a systemd unit that repairs dpkg, clones (a cut-off clone is replaced) and checks out `GCP_PIN_COMMIT`, installs the driver tools and starts `serve.sh`; ends with `UP-OK`; rerun resumes | 15-25 min |
+| `run-paper.sh wait up|fetch|down [s]` | follows a job for up to s seconds (80) | at most s |
+| `run-paper.sh smoke` | starts the smoke on the driver: pc00 + 2 peers in two regions, cable, GT50_10 x all arms x 1 repeat, E5 once, then deletes the 3 VMs; its results, calibration and state live in `results/lab-smoke`, never in the run's `results/lab` | ~1.5 h |
 | `run-paper.sh estimate` | offline: the plan per set block and in total (E5, E23 with its ablation and extras, E24, setup), vCPU-hours, USD and INR, every backstop | seconds |
 | `run-paper.sh run` | prints the plan, then starts the full run on the driver: per layout and set, create VMs, wait for `LAB-PC` lines, install, venv, calibrate (then the driver's own estimate), network baseline per profile, E5 once per layout, the interception and run-overhead measurements once on pc00, E23, raw evidence, delete the set; then E24 at each scale N; resumable | about 42 h (see the plan below) |
-| `run-paper.sh status` | one screen: phase, the plan and its source, runs done/total, ETA in hours, last error, Ray state and stalls, BLOCKERS, cost estimate | seconds |
-| `run-paper.sh fetch` | `collect.sh` into a fresh folder and one tarball on the driver, copied to Cloud Shell; prints the `cloudshell download` line; can be repeated | 5-10 min |
-| `run-paper.sh down` | deletes every VM of ours, the driver, routers/NATs, firewall rules, subnets, VPC and the driver service account | 5-10 min |
-| `run-paper.sh nothing-left` | lists every resource; exit 0 and `NOTHING-LEFT` only when none of ours remain | 1 min |
+| `run-paper.sh status` | one screen: mode (run, else smoke), phase, the plan and its source, runs done/total, ETA in hours, last error, Ray state and stalls, BLOCKERS, cost estimate, the driver's and pc00's time left, WARNING lines (driver under 24 h, pc00 under 6 h, elapsed over 1.3 x the plan), the Cloud Shell jobs | seconds |
+| `run-paper.sh fetch` | job: `collect.sh` into a fresh folder and one tarball of every result tree on the driver while the run goes on, copied to `~/pp-results`, size and sha256 checked against the driver's; older tarballs and bundles removed on both sides; prints the `cloudshell download` line with the full path | 5-10 min |
+| `run-paper.sh down` | job: deletes every VM of ours, the driver, routers/NATs, firewall rules, subnets, VPC and the driver service account | 5-10 min |
+| `run-paper.sh nothing-left` | lists every resource; exit 0 and `NOTHING-LEFT` only when none of ours remain; a `FOREIGN-COUNT` line and `NOTE` lines for free leftovers (the project ssh key, enabled APIs) | 1 min |
+| `run-paper.sh set NAME=VALUE` / `settings` | records / prints a setting (`GCP_SETS`, `GCP_LAYOUTS`, `GCP_SCALE_NS`, `GCP_BUNDLE`, `GCP_PROJECT`, zones incl. `GCP_DRIVER_ZONE`, `GCP_COST_STOP_INR`) | seconds |
 
 Wall times are estimates; the local rehearsal (docs/benchmarks/rehearsal-1b.md)
 checked that every step runs, not how long it takes.

@@ -121,6 +121,9 @@ gcp_set_vcpus() {
 	echo "$s"
 }
 
+# gcp_set_nvms <set>: the set's VMs other than pc00
+gcp_set_nvms() { vm_names_for "$1" | grep -vc '^pp-pc00$' || true; }
+
 # gcp_backstop_h <hours>: whole hours, GCP_BACKSTOP_MARGIN_PCT over, at least
 # GCP_BACKSTOP_MIN_H.
 gcp_backstop_h() {
@@ -131,17 +134,18 @@ gcp_backstop_h() {
 # gcp_plan [run|smoke]: PLAN-BLOCK lines (hours, vCPUs, backstop), PLAN-SKIP
 # for a block with no E23 point, then one PLAN-TOTAL line: hours of the whole
 # run and its parts (E5, E23 with the ablation and feat inside, E24, setup,
-# once-per-run steps), vCPU-hours, USD and INR (VMs and the driver; disks,
-# NAT and egress add a few USD), pc00's and the driver's backstops.
+# once-per-run steps), vCPU-hours, VM-hours, USD and INR (vCPUs, the driver,
+# and per VM-hour its disk and the NAT gateway as extras_usd; NAT traffic,
+# egress and IAP add a few USD more), pc00's and the driver's backstops.
 gcp_plan() {
 	local mode="${1:-run}" layout set_ e23 h v first_l first_r=1 src=config n k
-	local tot=0 e5=0 e23t=0 setup=0 once=0 vh=0 e24 abl feat scale_h=0 pc00v
+	local tot=0 e5=0 e23t=0 setup=0 once=0 vh=0 e24 abl feat scale_h=0 pc00v vmh=0
 	local -a ns=()
 	pc00v="$(vcpus_of "$(vm_field pp-pc00 3)")"
 	if [[ $mode == smoke ]]; then
 		tot="$GCP_EST_SMOKE_H" v="$(gcp_set_vcpus smoke)"
 		echo "PLAN-BLOCK smoke smoke hours=$tot vcpus=$v backstop=$(gcp_backstop_h "$tot")h"
-		vh="$(_fl "($v + $pc00v) * $tot")"
+		vh="$(_fl "($v + $pc00v) * $tot")" vmh="$(_fl "$(gcp_set_nvms smoke) * $tot")"
 		e24=0 abl=0 feat=0
 	else
 		_plan_has_blocks && src=driver-estimate
@@ -158,7 +162,7 @@ gcp_plan() {
 				echo "PLAN-BLOCK $layout $set_ hours=$h vcpus=$v backstop=$(gcp_backstop_h "$(gcp_block_hours "$layout" "$set_")")h"
 				tot="$(_fl "$tot + $h")" e23t="$(_fl "$e23t + $e23")" setup="$(_fl "$setup + $GCP_EST_SETUP_H")"
 				e5="$(_fl "$e5 + $first_l * $GCP_EST_E5_H")" once="$(_fl "$once + $first_r * $GCP_EST_ONCE_H")"
-				vh="$(_fl "$vh + $v * $h")"
+				vh="$(_fl "$vh + $v * $h")" vmh="$(_fl "$vmh + $(gcp_set_nvms "$set_") * $h")"
 				first_l=0 first_r=0
 			done
 		done
@@ -170,17 +174,20 @@ gcp_plan() {
 			h="$(_fl "$GCP_EST_SETUP_H + $e24 / $k")" v="$(gcp_set_vcpus "scale-$n")"
 			echo "PLAN-BLOCK scale scale-$n hours=$h vcpus=$v"
 			tot="$(_fl "$tot + $h")" setup="$(_fl "$setup + $GCP_EST_SETUP_H")" scale_h="$(_fl "$scale_h + $h")"
-			vh="$(_fl "$vh + $v * $h")"
+			vh="$(_fl "$vh + $v * $h")" vmh="$(_fl "$vmh + $(gcp_set_nvms "scale-$n") * $h")"
 		done
 		((k == 0)) || echo "PLAN-SCALE hours=$scale_h backstop=$(gcp_backstop_h "$scale_h")h"
 		abl="$(_plan_get _ablation)" abl="${abl:-$GCP_EST_ABLATION_H}"
 		feat="$(_plan_get _feat)" feat="${feat:-$GCP_EST_FEAT_H}"
 	fi
 	vh="$(_fl "$vh + $pc00v * $tot")"
-	local usd inr
-	usd="$(_fl "$vh * $GCP_PRICE_VCPU_H_USD + $tot * $GCP_PRICE_DRIVER_H_USD")"
+	# pc00 and the driver run the whole time; each VM-hour adds disk and NAT
+	vmh="$(_fl "$vmh + 2 * $tot")"
+	local usd inr extras
+	extras="$(_fl "$vmh * $GCP_PRICE_VM_EXTRA_H_USD")"
+	usd="$(_fl "$vh * $GCP_PRICE_VCPU_H_USD + $tot * $GCP_PRICE_DRIVER_H_USD + $extras")"
 	inr="$(awk -v u="$usd" -v r="$GCP_INR_PER_USD" 'BEGIN { printf "%d", u * r + 0.5 }')"
-	echo "PLAN-TOTAL mode=$mode hours=$tot e5=$e5 e23=$e23t ablation=$abl feat=$feat e24=$e24 setup=$setup once=$once vcpu_h=$vh usd=$usd inr=$inr pc00_backstop=$(gcp_backstop_h "$tot")h driver_backstop=$GCP_DRIVER_MAX_RUN cost_stop_inr=$GCP_COST_STOP_INR source=$src"
+	echo "PLAN-TOTAL mode=$mode hours=$tot e5=$e5 e23=$e23t ablation=$abl feat=$feat e24=$e24 setup=$setup once=$once vcpu_h=$vh vm_h=$vmh extras_usd=$extras usd=$usd inr=$inr pc00_backstop=$(gcp_backstop_h "$tot")h driver_backstop=$GCP_DRIVER_MAX_RUN cost_stop_inr=$GCP_COST_STOP_INR source=$src"
 }
 
 # gcp_max_run <name> <set> <layout>: the VM's --max-run-duration: pc00 the

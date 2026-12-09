@@ -26,7 +26,7 @@ if [[ ! -f $HOME/.ssh/pipedpeer-lab ]]; then
 	ssh-keygen -q -t ed25519 -N '' -f "$HOME/.ssh/pipedpeer-lab"
 fi
 "$CAMP/check-driver.sh" --no-r2
-loginctl enable-linger "$USER"
+sudo loginctl enable-linger "$USER"
 ip="$(hostname -I | awk '{ print $1 }')"
 systemctl --user stop pp-serve 2>/dev/null || true
 systemd-run --user --unit=pp-serve --collect bash "$CAMP/serve.sh" "$ip" "$GCP_LAB_CIDR"

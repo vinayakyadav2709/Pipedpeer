@@ -3,7 +3,8 @@
 # ($GCP_NET, custom subnets), one subnet per region, the IAP ssh rule (22/tcp
 # from 35.235.240.0/20 only), the internal rule (everything inside the lab
 # range), and a Cloud Router + Cloud NAT per region so VMs without external
-# addresses can download packages. down removes exactly those names, in
+# addresses can download packages (the NAT is checked apart from its router,
+# so a rerun after a cut-off up adds a missing one). down removes exactly those names, in
 # dependency order; a name already gone is skipped.
 set -euo pipefail
 # shellcheck source=scripts/campaign/gcp/common.sh
@@ -27,11 +28,13 @@ up() {
 	has "$LIST_FW" "$GCP_FW_INTERNAL" ||
 		gc compute firewall-rules create "$GCP_FW_INTERNAL" --network="$GCP_NET" --direction=INGRESS --allow=tcp,udp,icmp --source-ranges="$GCP_LAB_CIDR"
 	for r in $GCP_REGIONS; do
-		if ! has "$LIST_RT" "$GCP_ROUTER_PREFIX-$r"; then
+		has "$LIST_RT" "$GCP_ROUTER_PREFIX-$r" ||
 			gc compute routers create "$GCP_ROUTER_PREFIX-$r" --network="$GCP_NET" --region="$r"
+		# checked on its own: a router whose NAT create failed or was cut off
+		# would leave the VMs without downloads
+		has "gcloud compute routers nats list --router=$GCP_ROUTER_PREFIX-$r --region=$r --format='value(name)'" "$GCP_NAT_PREFIX-$r" ||
 			gc compute routers nats create "$GCP_NAT_PREFIX-$r" --router="$GCP_ROUTER_PREFIX-$r" --region="$r" \
 				--auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges
-		fi
 	done
 	echo "NET-UP $GCP_NET"
 }
