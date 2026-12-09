@@ -70,8 +70,13 @@ FAKEG
 # fake tc: qdisc replace/add/del/show on $FAKE/tc-<dev>, one line per qdisc
 q="$FAKE/tc-$4"; touch "$q"
 case "$2" in
-replace) shift 4; if [[ $1 == root ]]; then k="$2"; [[ $2 == handle ]] && k="$4"; shift; echo "qdisc $k 1: root $*" >"$q"; fi ;;
-add) shift 4; echo "qdisc netem 10: $*" >>"$q" ;;
+replace) shift 4; if [[ $1 == root ]]; then k="$2"; [[ $2 == handle ]] && k="$4"; shift
+	# as the kernel: replacing the root with the same kind keeps its children
+	if [[ $(awk 'NR == 1 { print $2 }' "$q") == "$k" ]]; then sed -i "1s/.*/qdisc $k 1: root $*/" "$q"; else echo "qdisc $k 1: root $*" >"$q"; fi; fi ;;
+add) shift 4
+	# as the kernel: a second child with the same handle is refused
+	if grep -q '^qdisc netem 10:' "$q"; then echo "Error: Exclusivity flag on, cannot modify." >&2; exit 2; fi
+	echo "qdisc netem 10: $*" >>"$q" ;;
 change) [[ -e "$FAKE/tc-change-fails" ]] && exit 2; shift 4
 	if [[ $1 == root ]]; then shift; sed -i "1s/.*/qdisc tbf 1: root $*/" "$q"; else sed -i "2s/.*/qdisc netem 10: $*/" "$q"; fi
 	echo "change $*" >>"$FAKE/tc-changes" ;;
@@ -210,6 +215,17 @@ if [[ $rc == 0 && $out == "SHAPE lan rate=none delay_ms=0 iface=eth9" ]] && ! ki
 	ok "shape clear after unsteady: cycler stopped (logged), no qdisc"
 else bad "shape clear unsteady" "rc=$rc out=$out pid alive? $(kill -0 "$pid" 2>&1 && echo yes)"; fi
 
+# e23 goes cable -> unsteady without a clear between (found on the local
+# lab: "Exclusivity flag on" from the netem add)
+newcase
+export SHAPE_STATE_DIR="$T/shape" SHAPE_PERIOD_S=0.2
+bash "$GCP/shape.sh" apply cable --iface eth9 --delay-ms 30 >/dev/null 2>&1
+bash "$GCP/shape.sh" apply unsteady --iface eth9 >"$T/out" 2>&1; rc=$?
+out="$(bash "$GCP/shape.sh" show --iface eth9 2>&1)"
+bash "$GCP/shape.sh" clear --iface eth9 >/dev/null 2>&1
+if [[ $rc == 0 && $out == "SHAPE unsteady "* ]]; then ok "shape apply unsteady right after cable (netem child present): applies"
+else bad "shape unsteady after cable" "rc=$rc out=$out $(tail -2 "$T/out")"; fi
+
 newcase
 export SHAPE_STATE_DIR="$T/shape" SHAPE_PERIOD_S=0.2
 bash "$GCP/shape.sh" apply unsteady --iface eth9 >/dev/null 2>&1
@@ -246,7 +262,7 @@ lab_ssh() { echo "lib ssh $*" >>"$T/steps.log"; }
 lab_rsync() { echo "lib rsync $*" >>"$T/steps.log"; }
 lab_fanout() { echo "lib fanout $1 $3" >>"$T/steps.log"; }
 EOF
-	for s in install pins venv calibrate network e5 e23 e24 cluster inventory clocks serve collect; do
+	for s in install pins venv calibrate network e5 e23 e24 cluster inventory clocks serve collect stage preflight; do
 		cat >"$S/$s.sh" <<EOF
 #!/usr/bin/env bash
 echo "$s \$*" >>"\$T/steps.log"
@@ -256,6 +272,7 @@ EOF
 		chmod +x "$S/$s.sh"
 	done
 	printf 'echo "id,ip,iperf_mbps,rtt_avg_ms,rtt_mdev_ms,tcp4242,doctor_ok" >"$LAB_RESULTS/network.csv"\n' >"$T/hook-network"
+	printf 'echo "PREFLIGHT pc04 FAIL ram: 3.8 GiB, a worker needs 4 GiB" >"$LAB_RESULTS/preflight.txt"; exit 1\n' >"$T/hook-preflight"
 	export RP_CAMPAIGN_DIR="$S" RP_ON_DRIVER=1 RP_STATE="$T/state" RP_SHAPE_SHOW_CMD=true
 }
 nsteps() { grep -c -- "$1" "$T/steps.log" || true; }
@@ -315,13 +332,60 @@ cat >"$T/ubulab" <<'EOF'
 echo "ubulab $*" >>"$T/steps.log"
 EOF
 chmod +x "$T/ubulab"
-export RP_LOCAL_LAB="$T/ubulab" RP_LOCAL_EXEC="bash -c" RP_LOCAL_CAMP="$S" RP_LOCAL_LAB_RESULTS="$LAB_RESULTS" RP_LOCAL_GCP="$GCP"
-RUN_PAPER_BACKEND=local GCP_SCALE_NS="" GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
+# the lab's scan: 5 PCs; a fake container runtime records the CPU quotas
+printf 'pc%02d\t10.0.0.%d\tlab\n' 0 1 1 2 2 3 3 4 4 5 >"$LAB_RESULTS/hosts.tsv"
+fakert() { printf '#!/usr/bin/env bash\necho "rt $*" >>"$T/steps.log"\n' >"$T/bin/fakert"; chmod +x "$T/bin/fakert"; }
+fakert
+printf 'echo "E23_WORKLOADS=${E23_WORKLOADS:-unset}" >>"$T/steps.log"\n' >"$T/hook-e23"
+export RP_LOCAL_LAB="$T/ubulab" RP_LOCAL_EXEC="env -i PATH=$PATH T=$T bash -c" RP_LOCAL_CAMP="$S" RP_LOCAL_LAB_RESULTS="$LAB_RESULTS" RP_LOCAL_GCP="$GCP" RP_LOCAL_RT=fakert
+E23_WORKLOADS=GT5_2 RUN_PAPER_BACKEND=local GCP_SCALE_NS="" GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
 RUN_PAPER_BACKEND=local bash "$GCP/run-paper.sh" quota >>"$T/out" 2>&1
 RUN_PAPER_BACKEND=local bash "$GCP/run-paper.sh" nothing-left >>"$T/out" 2>&1
 if [[ $rc == 0 && ! -s "$FAKE/calls" && $(nsteps '^ubulab up') -ge 1 && $(nsteps '^e23') -ge 1 ]]; then ok "RUN_PAPER_BACKEND=local: no gcloud call at all"
 else bad "local backend" "rc=$rc calls=$(cat "$FAKE/calls") out=$(tail -5 "$T/out")"; fi
-unset RP_LOCAL_LAB RP_LOCAL_EXEC RP_LOCAL_CAMP RP_LOCAL_LAB_RESULTS RP_LOCAL_GCP
+q_un="$(awk -F'\t' '$1 == "uneven" { printf "%s ", $4 }' "$LAB_RESULTS/cpu-quota.tsv" 2>/dev/null)"
+if [[ $q_un == "cpus=2 cpus=4 cpus=4 cpus=2 cpus=1 " && $(nsteps '^rt update --cpus 4 ubu2') -ge 1 && $(nsteps '^E23_WORKLOADS=GT5_2$') -ge 1 ]]; then
+	ok "local backend: CPU quota per PC of the set applied and logged; E23_* knobs reach the driver"
+else bad "local backend quota/env" "quota=$q_un steps=$(grep -E '^(rt|E23_)' "$T/steps.log" | head -5)"; fi
+# a set larger than the lab stops with the reason, no quota touched
+newcase; stubcamp
+unset RP_ON_DRIVER
+printf '#!/usr/bin/env bash\n' >"$T/ubulab"; chmod +x "$T/ubulab"
+printf 'pc%02d\t10.0.0.%d\tlab\n' 0 1 1 2 2 3 >"$LAB_RESULTS/hosts.tsv"
+fakert
+export RP_LOCAL_LAB="$T/ubulab" RP_LOCAL_EXEC="env -i PATH=$PATH T=$T bash -c" RP_LOCAL_LAB_RESULTS="$LAB_RESULTS" RP_LOCAL_CAMP="$S" RP_LOCAL_RT=fakert
+RUN_PAPER_BACKEND=local GCP_SCALE_NS="" GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
+if [[ $rc == 3 && $(grep -c 'set uneven needs 5 PCs, the lab has 3' "$T/out") -ge 1 ]] && ! grep -q '^rt ' "$T/steps.log" 2>/dev/null; then
+	ok "local backend: a set larger than the lab stops with the reason, no quota changed"
+else bad "local backend lab too small" "rc=$rc out=$(tail -3 "$T/out")"; fi
+unset RP_LOCAL_LAB RP_LOCAL_EXEC RP_LOCAL_CAMP RP_LOCAL_LAB_RESULTS RP_LOCAL_GCP RP_LOCAL_RT
+
+# run: the E23 budget sees every set block; the campaign file is there before
+# the first e23 call and lists each layout x set x profile; smoke removes it
+newcase; stubcamp
+printf '[[ -f "$T/camp1" ]] || cp "$LAB_RESULTS/e23-campaign.tsv" "$T/camp1" 2>/dev/null || touch "$T/camp1"\n' >"$T/hook-e23"
+GCP_SCALE_NS="" GCP_LAYOUTS="zone regions" GCP_SETS="uneven even" bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
+blk="$(awk -F'\t' 'NR > 1 { print $1 "/" $2 }' "$T/camp1" | sort -u | paste -sd' ')"
+np="$(awk -F'\t' 'NR > 1 && $1 == "regions" && $2 == "even"' "$T/camp1" | wc -l)"
+bash "$GCP/run-paper.sh" _inner smoke >>"$T/out" 2>&1
+if [[ $rc == 0 && $blk == "regions/even regions/uneven zone/even zone/uneven" && $np -ge 2 && $(head -1 "$T/camp1") == $'layout\tset\tpcs\tprofile\tdelay_ms' && ! -f $LAB_RESULTS/e23-campaign.tsv ]]; then
+	ok "run writes the E23 campaign file (every layout x set x profile) before the first block; smoke removes it"
+else bad "e23 campaign file" "rc=$rc blocks=[$blk] regions/even profiles=$np head=$(head -1 "$T/camp1") smoke-left=$([[ -f $LAB_RESULTS/e23-campaign.tsv ]] && echo yes)"; fi
+
+# smoke: e23 gets its one point and one repeat as flags (e23.sh overwrites
+# E23_WORKLOADS from the environment)
+newcase; stubcamp
+bash "$GCP/run-paper.sh" _inner smoke >"$T/out" 2>&1; rc=$?
+if [[ $rc == 0 && $(nsteps '^e23 --workloads GT50_10 --repeats 1$') == 1 ]]; then ok "smoke runs e23 with --workloads GT50_10 --repeats 1"
+else bad "smoke e23 flags" "rc=$rc e23=$(grep '^e23' "$T/steps.log")"; fi
+
+# stage.sh before calibrate; a preflight FAIL is a NOTE, the run goes on
+newcase; stubcamp
+GCP_SCALE_NS="" GCP_LAYOUTS=zone GCP_SETS=uneven bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
+st_line="$(grep -n '^stage' "$T/steps.log" | head -1 | cut -d: -f1)" cal_line="$(grep -n '^calibrate' "$T/steps.log" | head -1 | cut -d: -f1)"
+if [[ $rc == 0 && -n $st_line && -n $cal_line && $st_line -lt $cal_line ]] && grep -q 'NOTE run.zone.uneven PREFLIGHT pc04 FAIL' "$LAB_RESULTS/BLOCKERS.md" && [[ -f $LAB_RESULTS/preflight-run.zone.uneven.txt ]]; then
+	ok "run stages the workload files before calibrate; a preflight FAIL is a NOTE and the run goes on"
+else bad "stage/preflight" "rc=$rc stage=$st_line cal=$cal_line blockers=$(tail -2 "$LAB_RESULTS/BLOCKERS.md" 2>/dev/null)"; fi
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 ((fail == 0))

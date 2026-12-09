@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2317,SC2015,SC1090,SC2034  # rows run in subshells; cleanup from a trap
+# shellcheck disable=SC2317,SC2015,SC1090,SC2034,SC2030,SC2031  # rows run in subshells; cleanup from a trap
 # The S9b case table for calibrate.sh on the fake lab. The "plain" venv python
 # on pc00 is a stub that sleeps CAL_STUB_S seconds (or fails), so the measured
 # seconds come from the real t0/t1 files of real detached runs, not from a
@@ -44,6 +44,10 @@ row_setup() { # row_setup <dir> <python stub body>
 	cd "$REPO"
 	fakelab_init "$dir" 2 || exit 90
 	export HOME="$dir/home" LAB_RESULTS="$dir" LAB_RETRY_SLEEP=0.2 LAB_POLL_S=1
+	# the usable-CPU probe on the fake PCs: 8 CPUs, no cgroup quota (fixture)
+	mkdir -p "$dir/cg"
+	echo "0::/lab" >"$dir/proc-cgroup"
+	export PP_NPROC=8 PP_CG_ROOT="$dir/cg" PP_PROC_CGROUP="$dir/proc-cgroup"
 	mkdir -p "$dir/pc00/pipedpeer-lab/venv/bin"
 	printf '#!/usr/bin/env bash\n%s\n' "$2" >"$dir/pc00/pipedpeer-lab/venv/bin/python"
 	chmod +x "$dir/pc00/pipedpeer-lab/venv/bin/python"
@@ -120,6 +124,33 @@ grep -q '^BENCH_PROCS=8$' "$d/sizes.env" || pnote "BENCH_PROCS not pc00's nproc 
 grep -q '^# sweep keys derived from the W1 run$' "$d/sizes.env" || pnote "missing sweep comment"
 [[ "$(grep -c '^# calibrated .* plain=\|^# calibrated .* plain [A-Z0-9]*=' "$d/sizes.env")" == 4 ]] || pnote "want 4 measured-seconds comments: $(grep '#' "$d/sizes.env")"
 verdict "calibrate on the fake lab writes sizes.env with measured seconds as comments")
+
+# BENCH_PROCS is what pc00 can use (cgroup quota, affinity), not its nproc;
+# GCP's hosts.tsv has 3 columns only
+(d=$(newdir)
+row_setup "$d" 'sleep 1; echo ran'
+export PP_NPROC=16
+mkdir -p "$d/cg/lab"
+echo "200000 100000" >"$d/cg/lab/cpu.max"
+bash "$CAL" --target 2 >/dev/null 2>"$d/err" || pnote "calibrate failed: $(tail -3 "$d/err")"
+grep -q '^BENCH_PROCS=2$' "$d/sizes.env" 2>/dev/null || pnote "quota 2 under nproc 16: $(grep BENCH_PROCS "$d/sizes.env" 2>/dev/null)"
+verdict "pc00 capped at 2 CPUs (cpu.max) on a 16-thread host: BENCH_PROCS=2")
+
+(d=$(newdir)
+row_setup "$d" 'sleep 1; echo ran'
+export PP_NPROC=4
+awk -F'\t' -v OFS='\t' '/^#/ { print "#id", "ip", "user"; next } { print $1, $2, $3 }' "$d/hosts.tsv" >"$d/h.tmp" && mv "$d/h.tmp" "$d/hosts.tsv"
+bash "$CAL" --target 2 >/dev/null 2>"$d/err" || pnote "calibrate failed: $(tail -3 "$d/err")"
+grep -q '^BENCH_PROCS=4$' "$d/sizes.env" 2>/dev/null || pnote "3-column hosts.tsv, probe 4: $(grep BENCH_PROCS "$d/sizes.env" 2>/dev/null)"
+verdict "hosts.tsv with id, ip, user only (GCP hosts.sh): BENCH_PROCS from the probe")
+
+(d=$(newdir)
+row_setup "$d" 'sleep 1; echo ran'
+export PP_NPROC=junk
+bash "$CAL" --target 2 >/dev/null 2>"$d/err" || pnote "calibrate failed: $(tail -3 "$d/err")"
+grep -q '^BENCH_PROCS=8$' "$d/sizes.env" 2>/dev/null || pnote "probe unreadable, nproc 8 in hosts.tsv: $(grep BENCH_PROCS "$d/sizes.env" 2>/dev/null)"
+grep -q 'usable CPU' "$d/campaign.log" 2>/dev/null || pnote "the probe failure is not logged"
+verdict "probe unreadable: falls back to hosts.tsv nproc, logged")
 
 (d=$(newdir)
 row_setup "$d" 'echo boom >&2; exit 1'

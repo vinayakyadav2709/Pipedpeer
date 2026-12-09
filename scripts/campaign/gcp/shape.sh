@@ -126,7 +126,9 @@ show() {
 apply() {
 	local rate burst
 	rate="$(rate_of "$profile")" || die "unknown profile '$profile' (lan, fibre, cable)"
-	stop_cycler
+	# start from no qdisc: replacing a tbf root keeps its netem child, so the
+	# next "add netem" fails (Exclusivity flag on) or an old delay stays
+	clear_
 	if [[ $rate == cycle ]]; then
 		local first="${cycle_steps%% *}"
 		[[ $first =~ ^[0-9]+:[0-9]+$ ]] || die "SHAPE_CYCLE step '$first' is not rate_mbit:delay_ms"

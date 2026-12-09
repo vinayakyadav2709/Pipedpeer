@@ -160,7 +160,7 @@ _sys_sizeenv() {
 }
 
 # _sys_floor <factor>: the Pool gate's dispatch floor (PIPEDPEER_POOL_MIN_WORK,
-# default 0.5 s in the shim's core.py; E23_POOL_MIN_WORK_BASE if it changes)
+# default 0.5 s in the shim's core module; E23_POOL_MIN_WORK_BASE if it changes)
 # times factor.
 _sys_floor() {
 	awk -v b="${E23_POOL_MIN_WORK_BASE:-0.5}" -v f="$1" 'BEGIN { printf "%g", b * f }'

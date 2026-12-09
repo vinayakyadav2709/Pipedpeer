@@ -61,16 +61,25 @@
 #              E23_BUSY_POINTS x the first profile x the three gate arms; run
 #              ids carry -busy after the profile, rows load=busy (else idle).
 # Their hours (budget E23_FEAT_BUDGET_H, 2) print as E23-FEAT-ESTIMATE; over
-# it they are cut in this order, each logged as E23-FEAT-CUT: the first-run
-# arm kept on the first profile only, repeats 5 -> 3 on unsteady and busy
-# points, the busy condition dropped. The unsteady profile is never cut.
+# it, or over the whole cap below, they are cut in this order, each logged as
+# E23-FEAT-CUT: the first-run arm kept on the first profile (lan) only,
+# repeats 5 -> 3 on unsteady and busy points, the busy condition dropped. The
+# unsteady profile is never cut.
 #
-# Budget: --estimate prints the run count and hours (local time of a point,
-# from its id or sizes.env, plus E23_RUN_OVERHEAD_S per run). Over
-# E23_BUDGET_H (10) it cuts, in this order and logging each: the even set x
-# fibre, the even set x lan, then repeats 5 -> 3 for points whose arms differ
-# by more than 30% in the rehearsal (--rehearsal, analyse_gate.py's
-# e23-points.csv), then the floor ablation. The uneven set is never dropped. The run uses the same plan.
+# Budget: one cap, E23_BUDGET_H (10), over the whole campaign: every set block
+# in $LAB/e23-campaign.tsv (E23_CAMPAIGN; layout, set, pcs, profile, delay_ms,
+# written by run-paper.sh before its first block), else sets.tsv x
+# profiles.tsv. Each call computes the same plan for all blocks and runs only
+# its own (sets.tsv). --estimate prints the run count and hours (local time of
+# a point, from its id or sizes.env, plus E23_RUN_OVERHEAD_S per run). Over
+# the cap it cuts, in this order and logging each: repeats 5 -> 3 for points
+# whose arms differ by more than 30% in the rehearsal (--rehearsal,
+# analyse_gate.py's e23-points.csv), the even set x fibre, the even set x lan
+# (each skipped if it would leave fewer than E23_MIN_POINTS, 72, gate points),
+# the floor ablation, then the feat cuts above. Never cut: the uneven set, the
+# unsteady profile, the first-run arm on lan, the last 3 repeats of a point.
+# E23-BLOCK lines give points, runs, hours and repeats per block and profile;
+# E23-OVER-BUDGET says when the cap cannot be met. The run uses the same plan.
 # shellcheck disable=SC2153  # CLUSTER_SH, METRICS_SH, UPLOAD_SH come from run.sh
 set -euo pipefail
 E23_D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -95,7 +104,7 @@ USAGE
 e23_plan() {
 	E23P_SETS="$LAB/sets.tsv" E23P_PROFILES="$LAB/profiles.tsv" E23P_SIZES="$LAB/sizes.env" \
 		E23P_WORKLOADS="$E23_WL" E23P_REPEATS="$E23_REPEATS" E23P_WARMUP="$E23_WARMUP" \
-		E23P_REHEARSAL="$E23_REHEARSAL" python3 - <<'PY'
+		E23P_REHEARSAL="$E23_REHEARSAL" E23P_CAMPAIGN="${E23_CAMPAIGN:-$LAB/e23-campaign.tsv}" python3 - <<'PY'
 import csv, math, os, re, sys
 
 env = os.environ
@@ -180,83 +189,43 @@ base = env["E23P_REPEATS"]
 warm = int(env["E23P_WARMUP"])
 overhead = float(env.get("E23_RUN_OVERHEAD_S", "15"))
 budget = float(env.get("E23_BUDGET_H", "10"))
+min_points = int(env.get("E23_MIN_POINTS", "72"))
+
+# Set blocks. With a campaign file (E23P_CAMPAIGN: layout, set, pcs, profile,
+# delay_ms; one row per set block and profile, written by run-paper.sh before
+# the first block) the plan and its budget cover every block of the campaign,
+# and this call runs only its own block (the set of sets.tsv); without one,
+# the blocks are sets.tsv x profiles.tsv. Every call computes the same plan.
+blocks = []
+camp = env.get("E23P_CAMPAIGN", "")
+if camp and os.path.exists(camp):
+    for r in read_tsv(camp, ["layout", "set", "pcs", "profile", "delay_ms"]):
+        b = next((b for b in blocks if b["layout"] == r["layout"] and b["set"] == r["set"]), None)
+        if b is None:
+            b = dict(set=r["set"], pcs=r["pcs"], layout=r["layout"], profiles=[])
+            blocks.append(b)
+        if r["profile"] not in [p["profile"] for p in b["profiles"]]:
+            b["profiles"].append({"profile": r["profile"], "delay_ms": r["delay_ms"]})
+    for s in sets:
+        b = next((b for b in blocks if b["layout"] == s["layout"] and b["set"] == s["set"]), None)
+        if b is None:
+            sys.exit("E23-ERROR set %s (layout %s) of sets.tsv is not in the campaign file %s" % (s["set"], s["layout"], camp))
+        b["pcs"] = s["pcs"]
+    note("E23-NOTE campaign %s: %d set blocks; the budget covers all of them" % (camp, len(blocks)))
+else:
+    blocks = [dict(set=s["set"], pcs=s["pcs"], layout=s["layout"], profiles=list(profiles)) for s in sets]
+current = {(s["layout"], s["set"]) for s in sets}
 
 plan = []
-for s in sets:
-    for p in profiles:
+for b in blocks:
+    for p in b["profiles"]:
         for w in workloads:
             reps = int(base) if base else (10 if w in ("A821", "GT50_10") else 5)
-            plan.append(dict(set=s["set"], pcs=s["pcs"], layout=s["layout"], profile=p["profile"],
-                             delay=p["delay_ms"], w=w, reps=reps, arms=arms(w, s["set"], p["profile"])))
-
-
-def cost(pl):
-    runs = sum(len(x["arms"]) * (x["reps"] + warm) for x in pl)
-    secs = sum(len(x["arms"]) * (x["reps"] + warm) * (local_s(x["w"]) + overhead) for x in pl)
-    return runs, secs / 3600
-
-
-runs, hours = cost(plan)
-note("E23-ESTIMATE runs=%d hours=%.1f (budget %.1f h, %.0f s overhead per run)" % (runs, hours, budget, overhead))
-
-
-def abl_cost(pl):
-    secs = sum(sum(1 for a in x["arms"] if a in ABL_ARMS) * (x["reps"] + warm) * (local_s(x["w"]) + overhead)
-               for x in pl)
-    return secs / 3600
-
-
-if ABL:
-    note("E23-ABLATION floor 0.25x and 4x on uneven x %s x %s: +%.1f h of the estimate"
-         % ("/".join(ABL_PROFILES), ",".join(ABL_POINTS), abl_cost(plan)))
-cut = False
-for i, (sname, pname) in enumerate((("even", "fibre"), ("even", "lan")), start=1):
-    if hours <= budget:
-        break
-    drop = [x for x in plan if x["set"] == sname and x["profile"] == pname]
-    if not drop:
-        note("E23-CUT %d %s x %s: not in the plan, nothing to cut" % (i, sname, pname))
-        continue
-    plan = [x for x in plan if x not in drop]
-    runs, hours = cost(plan)
-    cut = True
-    note("E23-CUT %d %s x %s dropped: runs=%d hours=%.1f" % (i, sname, pname, runs, hours))
-if hours > budget:
-    reh = env.get("E23P_REHEARSAL", "")
-    if not reh or not os.path.exists(reh):
-        note("E23-CUT 3 skipped: no rehearsal points file (--rehearsal)")
-    else:
-        spread = {}
-        with open(reh) as fh:
-            for r in csv.DictReader(fh):
-                meds = [float(v) for k, v in r.items()
-                        if k.endswith("_med") and not k.startswith("first") and v not in ("", None)]
-                if len(meds) >= 2 and min(meds) > 0:
-                    spread[r["workload"]] = max(spread.get(r["workload"], 0), max(meds) / min(meds))
-        wide = sorted(w for w, v in spread.items() if v > 1.3)
-        hit = [w for w in wide if any(x["w"] == w and x["reps"] == 5 for x in plan)]
-        for x in plan:
-            if x["w"] in hit and x["reps"] == 5:
-                x["reps"] = 3
-        runs, hours = cost(plan)
-        cut = cut or bool(hit)
-        note("E23-CUT 3 repeats 5 -> 3 for %s (arms differ by > 30%% in the rehearsal): runs=%d hours=%.1f"
-             % (",".join(hit) or "no point", runs, hours))
-if hours > budget and ABL and abl_cost(plan) > 0:
-    for x in plan:
-        x["arms"] = [a for a in x["arms"] if a not in ABL_ARMS]
-    runs, hours = cost(plan)
-    cut = True
-    note("E23-CUT 4 the floor ablation dropped: runs=%d hours=%.1f" % (runs, hours))
-if cut:
-    note("E23-ESTIMATE runs=%d hours=%.1f after cuts" % (runs, hours))
-if hours > budget:
-    note("E23-OVER-BUDGET %.1f h after every cut; the uneven set is never cut" % hours)
+            plan.append(dict(set=b["set"], pcs=b["pcs"], layout=b["layout"], profile=p["profile"],
+                             delay=p["delay_ms"], w=w, reps=reps, arms=arms(w, b["set"], p["profile"]),
+                             load="idle", feat=""))
 
 # FEAT-H: first-run arm, unsteady profile, busy peer (see the file header)
-for x in plan:
-    x["load"] = "idle"
-    x["feat"] = ""
 FEAT = env.get("E23_FEAT", "1") != "0"
 FEAT_LAYOUTS = env.get("E23_FEAT_LAYOUTS", "zone local").split()
 FEAT_SET = env.get("E23_FEAT_SET", "uneven")
@@ -274,86 +243,192 @@ UNST = points("E23_UNSTEADY_POINTS", "GT5_2,GT50_10,GT500_10,GP20M_10,A821,W2S")
 BUSY = points("E23_BUSY_POINTS", "GT50_10,GT500_10,A821,W2S")
 
 
+def cost_of(x):
+    """(runs, seconds) of one plan entry: first-run entries have no warm-up
+    and a reset of E23_FIRST_RESET_S each; the rest every arm plus warm-up."""
+    if x["feat"] == "first":
+        return x["reps"], x["reps"] * (local_s(x["w"]) + overhead + reset_s)
+    n = len(x["arms"]) * (x["reps"] + warm)
+    return n, n * (local_s(x["w"]) + overhead)
+
+
+def cost(pl, feat=None):
+    sel = [x for x in pl if feat is None or (x["feat"] != "") == feat]
+    return sum(cost_of(x)[0] for x in sel), sum(cost_of(x)[1] for x in sel) / 3600
+
+
 def feat_hours(pl):
-    """First-run entries: reps runs, no warm-up, each after a reset of
-    E23_FIRST_RESET_S; unsteady and busy: every arm, warm-ups included."""
-    first = sum(x["reps"] * (local_s(x["w"]) + overhead + reset_s) for x in pl if x["feat"] == "first") / 3600
-    other = {"unsteady": 0.0, "busy": 0.0}
-    for x in pl:
-        if x["feat"] in other:
-            other[x["feat"]] += len(x["arms"]) * (x["reps"] + warm) * (local_s(x["w"]) + overhead) / 3600
-    runs = sum(x["reps"] for x in pl if x["feat"] == "first") + \
-        sum(len(x["arms"]) * (x["reps"] + warm) for x in pl if x["feat"] in other)
-    return runs, first + other["unsteady"] + other["busy"], first, other["unsteady"], other["busy"]
+    hs = {k: sum(cost_of(x)[1] for x in pl if x["feat"] == k) / 3600 for k in ("first", "unsteady", "busy")}
+    return cost(pl, True)[0], sum(hs.values()), hs["first"], hs["unsteady"], hs["busy"]
 
 
-feat_sets = []
+def total(pl):
+    return cost(pl)[1]
+
+
+def gate_points(pl):
+    """Gate-accuracy points (layout, set, profile, workload) with the three gate arms."""
+    return len({(x["layout"], x["set"], x["profile"], x["w"]) for x in pl
+                if x["feat"] == "" and all(a in x["arms"] for a in GATE3) and x["reps"] >= 3})
+
+
+def first_profile(b):
+    names = [p["profile"] for p in b["profiles"]]
+    return "lan" if "lan" in names else (names[0] if names else "")
+
+
+feat_blocks = []
 if not FEAT:
     note("E23-NOTE feat off: E23_FEAT=0")
 else:
-    for s in sets:
-        if s["set"] != FEAT_SET:
+    for b in blocks:
+        if b["set"] != FEAT_SET:
             continue
-        if s["layout"] not in FEAT_LAYOUTS:
-            note("E23-NOTE feat off: layout %s not in E23_FEAT_LAYOUTS (%s)" % (s["layout"], " ".join(FEAT_LAYOUTS)))
+        if b["layout"] not in FEAT_LAYOUTS:
+            note("E23-NOTE feat off: layout %s not in E23_FEAT_LAYOUTS (%s)" % (b["layout"], " ".join(FEAT_LAYOUTS)))
             continue
-        feat_sets.append(s)
-    if not any(s["set"] == FEAT_SET for s in sets):
+        feat_blocks.append(b)
+    if not any(b["set"] == FEAT_SET for b in blocks):
         note("E23-NOTE feat off: no set %s in sets.tsv" % FEAT_SET)
-first_prof = profiles[0]["profile"] if profiles else ""
-for s in feat_sets:
-    profs = []
-    for x in plan:
-        if x["set"] == s["set"] and x["profile"] not in profs:
-            profs.append(x["profile"])
+for b in feat_blocks:
+    fp = first_profile(b)
+    fdelay = next(p["delay_ms"] for p in b["profiles"] if p["profile"] == fp)
+    mine = lambda x: x["layout"] == b["layout"] and x["set"] == b["set"]
+    profs = [p["profile"] for p in b["profiles"]]
     firsts = {p: [dict(x, arms=["pipedpeer-first"], load="idle", feat="first") for x in plan
-                  if x["set"] == s["set"] and x["profile"] == p and x["w"] in FIRST] for p in profs}
-    busy = [dict(set=s["set"], pcs=s["pcs"], layout=s["layout"], profile=first_prof,
-                 delay=profiles[0]["delay_ms"], w=w, reps=int(base) if base else 5, arms=list(GATE3), load="busy", feat="busy")
-            for w in BUSY]
-    unst = [dict(set=s["set"], pcs=s["pcs"], layout=s["layout"], profile="unsteady",
+                  if mine(x) and x["profile"] == p and x["feat"] == "" and x["w"] in FIRST] for p in profs}
+    busy = [dict(set=b["set"], pcs=b["pcs"], layout=b["layout"], profile=fp, delay=fdelay, w=w,
+                 reps=int(base) if base else 5, arms=list(GATE3), load="busy", feat="busy") for w in BUSY]
+    unst = [dict(set=b["set"], pcs=b["pcs"], layout=b["layout"], profile="unsteady",
                  delay=env.get("E23_UNSTEADY_DELAY_MS", "0"), w=w, reps=int(base) if base else 5, arms=list(GATE3),
-                 load="idle", feat="unsteady")
-            for w in UNST]
+                 load="idle", feat="unsteady") for w in UNST]
     # Per profile: its idle points, then (first profile) the busy points, then
     # the first-run arm's runs, so a reset never cools the warm arm of a point
     # still to come under that profile; the unsteady profile after the last.
-    at = [i for i, x in enumerate(plan) if x["set"] == s["set"] and x["profile"] == first_prof]
+    at = [i for i, x in enumerate(plan) if mine(x) and x["profile"] == fp]
     if not at:
-        at = [i for i, x in enumerate(plan) if x["set"] == s["set"]] or [len(plan) - 1]
+        at = [i for i, x in enumerate(plan) if mine(x)] or [len(plan) - 1]
     plan[at[-1] + 1:at[-1] + 1] = busy
     for p in profs:
-        at = [i for i, x in enumerate(plan) if x["set"] == s["set"] and x["profile"] == p]
+        at = [i for i, x in enumerate(plan) if mine(x) and x["profile"] == p]
         plan[at[-1] + 1:at[-1] + 1] = firsts[p]
-    at = [i for i, x in enumerate(plan) if x["set"] == s["set"]] or [len(plan) - 1]
+    at = [i for i, x in enumerate(plan) if mine(x)] or [len(plan) - 1]
     plan[at[-1] + 1:at[-1] + 1] = unst
 
-if feat_sets:
+runs, hours = cost(plan, False)
+note("E23-ESTIMATE runs=%d hours=%.1f (budget %.1f h for the whole campaign incl. feat, %.0f s overhead per run)"
+     % (runs, hours, budget, overhead))
+
+
+def abl_cost(pl):
+    secs = sum(sum(1 for a in x["arms"] if a in ABL_ARMS) * (x["reps"] + warm) * (local_s(x["w"]) + overhead)
+               for x in pl)
+    return secs / 3600
+
+
+if ABL:
+    note("E23-ABLATION floor 0.25x and 4x on uneven x %s x %s: +%.1f h of the estimate"
+         % ("/".join(ABL_PROFILES), ",".join(ABL_POINTS), abl_cost(plan)))
+
+# The cap holds for base + ablation + feat over every block. Cuts in a fixed
+# order, each logged, only while over: (1) repeats 5 -> 3 on points whose arms
+# differ by > 30% in the rehearsal (their decision is clear with fewer), (2)
+# even x fibre, (3) even x lan, each skipped when it would leave fewer than
+# E23_MIN_POINTS (72) gate points, the power floor of the gate step, (4) the
+# floor ablation, then the feat cuts below. Never cut: the uneven set, the
+# unsteady profile, the first-run arm on lan, any point's last 3 repeats.
+cut = False
+if total(plan) > budget:
+    reh = env.get("E23P_REHEARSAL", "")
+    if not reh or not os.path.exists(reh):
+        note("E23-CUT 1 skipped: no rehearsal points file (--rehearsal)")
+    else:
+        spread = {}
+        with open(reh) as fh:
+            for r in csv.DictReader(fh):
+                meds = [float(v) for k, v in r.items()
+                        if k.endswith("_med") and not k.startswith("first") and v not in ("", None)]
+                if len(meds) >= 2 and min(meds) > 0:
+                    spread[r["workload"]] = max(spread.get(r["workload"], 0), max(meds) / min(meds))
+        wide = sorted(w for w, v in spread.items() if v > 1.3)
+        hit = [w for w in wide if any(x["w"] == w and x["reps"] > 3 and x["feat"] == "" for x in plan)]
+        for x in plan:
+            if x["w"] in hit and x["reps"] > 3 and x["feat"] == "":
+                x["reps"] = 3
+        runs, hours = cost(plan, False)
+        cut = cut or bool(hit)
+        note("E23-CUT 1 repeats 5 -> 3 for %s (arms differ by > 30%% in the rehearsal): runs=%d hours=%.1f"
+             % (",".join(hit) or "no point", runs, hours))
+for i, (sname, pname) in enumerate((("even", "fibre"), ("even", "lan")), start=2):
+    if total(plan) <= budget:
+        break
+    drop = [x for x in plan if x["set"] == sname and x["profile"] == pname]
+    if not drop:
+        note("E23-CUT %d %s x %s: not in the plan, nothing to cut" % (i, sname, pname))
+        continue
+    left = [x for x in plan if x not in drop]
+    if gate_points(left) < min_points:
+        note("E23-CUT %d %s x %s skipped: would leave %d gate points, under the %d the accuracy bound needs"
+             % (i, sname, pname, gate_points(left), min_points))
+        continue
+    plan = left
+    runs, hours = cost(plan, False)
+    cut = True
+    note("E23-CUT %d %s x %s dropped: runs=%d hours=%.1f" % (i, sname, pname, runs, hours))
+if total(plan) > budget and ABL and abl_cost(plan) > 0:
+    for x in plan:
+        x["arms"] = [a for a in x["arms"] if a not in ABL_ARMS]
+    runs, hours = cost(plan, False)
+    cut = True
+    note("E23-CUT 4 the floor ablation dropped: runs=%d hours=%.1f" % (runs, hours))
+if cut:
+    note("E23-ESTIMATE runs=%d hours=%.1f after cuts" % (runs, hours))
+
+if feat_blocks:
     fr, fh, f1, f2, f3 = feat_hours(plan)
     note("E23-FEAT-ESTIMATE runs=%d hours=%.2f (budget %.1f h): first-run %.2f h, unsteady %.2f h, busy %.2f h"
          % (fr, fh, fbudget, f1, f2, f3))
     fcut = False
-    if fh > fbudget:
-        plan = [x for x in plan if not (x["feat"] == "first" and x["profile"] != first_prof)]
+    keep_first = {(b["layout"], b["set"]): first_profile(b) for b in feat_blocks}
+    over = lambda: fh > fbudget or total(plan) > budget
+    if over():
+        plan = [x for x in plan if not (x["feat"] == "first" and x["profile"] != keep_first[(x["layout"], x["set"])])]
         fr, fh, *_ = feat_hours(plan)
         fcut = True
-        note("E23-FEAT-CUT 1 first-run arm on %s only: runs=%d hours=%.2f" % (first_prof, fr, fh))
-    if fh > fbudget:
+        note("E23-FEAT-CUT 1 first-run arm on %s only: runs=%d hours=%.2f"
+             % ("/".join(sorted(set(keep_first.values()))), fr, fh))
+    if over():
         for x in plan:
             if x["feat"] in ("unsteady", "busy") and x["reps"] > 3:
                 x["reps"] = 3
         fr, fh, *_ = feat_hours(plan)
         note("E23-FEAT-CUT 2 repeats 5 -> 3 on unsteady and busy points: runs=%d hours=%.2f" % (fr, fh))
-    if fh > fbudget:
+    if over():
         plan = [x for x in plan if x["feat"] != "busy"]
         fr, fh, *_ = feat_hours(plan)
         note("E23-FEAT-CUT 3 busy peer dropped: runs=%d hours=%.2f" % (fr, fh))
     if fh > fbudget:
         note("E23-FEAT-OVER-BUDGET %.2f h after every cut; the unsteady profile and the first-run arm on %s are never cut"
-             % (fh, first_prof))
+             % (fh, "/".join(sorted(set(keep_first.values())))))
     elif fcut:
         note("E23-FEAT-ESTIMATE runs=%d hours=%.2f after cuts" % (fr, fh))
-    note("E23-TOTAL-ESTIMATE hours=%.1f (base %.1f + feat %.2f)" % (hours + fh, hours, fh))
+else:
+    fh = 0.0
+for b in blocks:
+    for p in [q["profile"] for q in b["profiles"]] + ["unsteady"]:
+        sel = [x for x in plan if x["layout"] == b["layout"] and x["set"] == b["set"] and x["profile"] == p]
+        if sel:
+            r, h = cost(sel)
+            pts = len({x["w"] for x in sel if x["feat"] in ("", "unsteady")})
+            reps = ",".join(sorted({"%s:%d" % (x["w"], x["reps"]) for x in sel if x["feat"] in ("", "unsteady")}))
+            note("E23-BLOCK %s %s %s points=%d runs=%d hours=%.2f reps=%s%s" % (
+                b["layout"], b["set"], p, pts, r, h, reps, "" if (b["layout"], b["set"]) in current else " (another block)"))
+note("E23-POINTS gate=%d (floor %d)" % (gate_points(plan), min_points))
+if total(plan) > budget:
+    note("E23-OVER-BUDGET %.1f h after every cut (cap %.1f h): the uneven set, the unsteady profile, the first-run arm "
+         "on lan and %d gate points x 3 repeats are never cut" % (total(plan), budget, min_points))
+note("E23-TOTAL-ESTIMATE hours=%.1f (base %.1f + feat %.2f)" % (total(plan), hours, fh))
+plan = [x for x in plan if (x["layout"], x["set"]) in current]
 
 for x in plan:
     t = max(600, int(10 * local_s(x["w"]) + 300))

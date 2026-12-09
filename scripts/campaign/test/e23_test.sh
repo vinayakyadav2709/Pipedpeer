@@ -292,12 +292,12 @@ printf 'set\tpcs\tlayout\nuneven\tpc00,pc01\tzone\neven\tpc00,pc01\tzone\n' >"$d
 printf 'profile\tdelay_ms\nlan\t0\nfibre\t0\ncable\t0\n' >"$d/profiles.tsv"
 printf 'layout,set,profile,workload,plain_med,force_med,auto_med,ray_med,dask_med\nzone,uneven,lan,GT5_2,2,4,2.1,5,3\nzone,uneven,lan,GT50_10,10,10.2,10.1,10.3,10.1\n' >"$d/rehearsal.csv"
 out="$(cd "$REPO" && E23_RUN_OVERHEAD_S=20 E23_BUDGET_H=1 bash "$CAMP/e23.sh" --estimate --rehearsal "$d/rehearsal.csv" 2>&1)" || pnote "estimate exit $?: $(tail -3 <<<"$out")"
-c1="$(grep -n '^E23-CUT 1 even x fibre' <<<"$out" | cut -d: -f1)"
-c2="$(grep -n '^E23-CUT 2 even x lan' <<<"$out" | cut -d: -f1)"
-c3="$(grep -n '^E23-CUT 3 repeats 5 -> 3' <<<"$out" | cut -d: -f1)"
+c1="$(grep -n '^E23-CUT 1 repeats 5 -> 3' <<<"$out" | cut -d: -f1)"
+c2="$(grep -n '^E23-CUT 2 even x fibre' <<<"$out" | cut -d: -f1)"
+c3="$(grep -n '^E23-CUT 3 even x lan' <<<"$out" | cut -d: -f1)"
 [[ -n "$c1" && -n "$c2" && -n "$c3" && "$c1" -lt "$c2" && "$c2" -lt "$c3" ]] || pnote "cuts not in order: $(grep E23-CUT <<<"$out" | tr '\n' '|')"
-grep -q 'E23-CUT 3 .*GT5_2' <<<"$out" || pnote "cut 3 does not name GT5_2"
-grep -q 'E23-CUT 3 .*GT50_10' <<<"$out" && pnote "cut 3 names GT50_10 (arms within 30%)"
+grep -q 'E23-CUT 1 .*GT5_2' <<<"$out" || pnote "cut 1 does not name GT5_2"
+grep -q 'E23-CUT 1 .*GT50_10' <<<"$out" && pnote "cut 1 names GT50_10 (arms within 30%)"
 grep -q 'uneven x' <<<"$(grep E23-CUT <<<"$out")" && pnote "an uneven cut"
 first="$(grep '^E23-ESTIMATE ' <<<"$out" | head -1)"
 last="$(grep '^E23-ESTIMATE ' <<<"$out" | tail -1)"
@@ -554,6 +554,41 @@ printf '{"run_id":"NB","wall_s":1.5,"result_ok":true,"exit_code":0,"git_commit":
 [[ "$(csv_col "$d/analysis-input/e23.csv" OLD wall_s)" == 2.0 ]] || pnote "old row lost"
 [[ "$(csv_col "$d/analysis-input/e23.csv" NB load)" == busy ]] || pnote "new row load [$(csv_col "$d/analysis-input/e23.csv" NB load)]"
 verdict "e23_row on a pre-load CSV: header extended, old rows kept, load written"
+
+# ---- Case 19: the budget covers every set block of the campaign (coordinator 2026-12-09)
+d="$(newdir)"
+setup_lab "$d" 2
+printf 'set\tpcs\tlayout\nuneven\tpc00,pc01\tzone\n' >"$d/sets.tsv"
+printf 'profile\tdelay_ms\nlan\t0\n' >"$d/profiles.tsv"
+{ printf 'layout\tset\tpcs\tprofile\tdelay_ms\n'
+  printf 'zone\tuneven\tx\tlan\t0\nzone\teven\tx\tlan\t0\n'
+  for s in uneven even; do for p in fibre cable; do printf 'regions\t%s\tx\t%s\t0\n' "$s" "$p"; done; done; } >"$d/e23-campaign.tsv"
+{ echo "layout,set,profile,workload,plain_med,force_med"
+  for w in GT5_2 GT5_10 GT5_60 GT50_2 GT50_10 GT50_60 GT500_2 GT500_10 GT500_60 GP1M_10 GP20M_10 W2 W2S W3 W3S SVD_S SVD_L A821; do echo "zone,uneven,lan,$w,1,2"; done; } >"$d/rehearsal.csv"
+est() { (cd "$REPO" && E23_BUDGET_H="$1" bash "$CAMP/e23.sh" --estimate --rehearsal "$d/rehearsal.csv" 2>&1); }
+tot() { sed -n 's/^E23-TOTAL-ESTIMATE hours=\([0-9.]*\).*/\1/p' <<<"$1"; }
+uncut="$(tot "$(est 10000)")"
+floor="$(tot "$(est 0.01)")"
+cap="$(awk -v a="$uncut" -v b="$floor" 'BEGIN { printf "%.1f", (a + b) / 2 }')"
+out="$(est "$cap")"
+plan="$(cd "$REPO" && E23_BUDGET_H="$cap" bash "$CAMP/e23.sh" --dry-run --rehearsal "$d/rehearsal.csv" 2>&1)"
+awk -v t="$(tot "$out")" -v c="$cap" 'BEGIN { exit !(t + 0 <= c + 0 && t + 0 > 0) }' || pnote "total $(tot "$out") over the cap $cap (uncut $uncut, floor $floor)"
+grep -q 'E23-NOTE campaign .* 3 set blocks\|E23-NOTE campaign .* 4 set blocks' <<<"$out" || pnote "campaign not read: $(grep E23-NOTE <<<"$out" | head -2)"
+grep -q '^E23-OVER-BUDGET' <<<"$out" && pnote "OVER-BUDGET under a reachable cap"
+for b in "zone uneven lan" "regions uneven fibre" "regions uneven cable" "zone uneven unsteady"; do
+	grep -q "^E23-BLOCK $b " <<<"$out" || pnote "block $b cut"
+done
+gp="$(sed -n 's/^E23-POINTS gate=\([0-9]*\).*/\1/p' <<<"$out")"
+((gp >= 72)) || pnote "gate points $gp under 72"
+grep -q 'pipedpeer-first' <<<"$plan" || pnote "first-run arm on lan cut from this block's plan"
+grep -qE '(^|[^a-z])unsteady' <<<"$(grep -i 'unsteady' <<<"$plan")" || pnote "no unsteady entry in this block's plan"
+grep -q 'regions' <<<"$(grep -E '^(RUN|PLAN)' <<<"$plan")" && pnote "another block's entries in this call's plan"
+low="$(est 0.01)"
+grep -q '^E23-OVER-BUDGET' <<<"$low" || pnote "unreachable cap: no OVER-BUDGET line"
+gp2="$(sed -n 's/^E23-POINTS gate=\([0-9]*\).*/\1/p' <<<"$low")"
+((gp2 >= 72)) || pnote "unreachable cap cut the gate points to $gp2"
+grep -q "^E23-BLOCK zone uneven unsteady " <<<"$low" || pnote "unreachable cap cut the unsteady profile"
+verdict "campaign budget: every set block over -> total within the cap after the fixed cuts; uneven, unsteady, first-run on lan and 72 gate points kept; an unreachable cap says OVER-BUDGET and keeps them"
 
 echo "TOTAL: pass=$pass failed=$failed"
 exit "$failed"

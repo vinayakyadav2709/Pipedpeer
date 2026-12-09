@@ -124,11 +124,20 @@ calibrate_main() {
 		return 1
 	fi
 
+	# BENCH_PROCS: the CPUs pc00 can really use (cgroup quota, affinity), so a
+	# capped submitter's plain run takes the time its point is named for; the
+	# nproc column of hosts.tsv only when the probe cannot be read (GCP's
+	# hosts.tsv has no such column)
 	local procs
-	procs="$(awk -F'\t' '$1 == "pc00" { print $5; exit }' "$LAB/hosts.tsv" 2>/dev/null || true)"
-	if [[ ! "$procs" =~ ^[0-9]+$ ]]; then
-		lab_log "calibrate: no nproc for pc00 in $LAB/hosts.tsv; run scan.sh/inventory.sh first"
-		return 1
+	if procs="$(lab_usable_cpus pc00)"; then
+		lab_log "calibrate: BENCH_PROCS=$procs (pc00's usable CPUs)"
+	else
+		procs="$(awk -F'\t' '$1 == "pc00" { print $5; exit }' "$LAB/hosts.tsv" 2>/dev/null || true)"
+		if [[ ! "$procs" =~ ^[0-9]+$ ]]; then
+			lab_log "calibrate: pc00's usable CPU count unreadable and no nproc for pc00 in $LAB/hosts.tsv; run scan.sh/inventory.sh first"
+			return 1
+		fi
+		lab_log "calibrate: pc00's usable CPU count unreadable; BENCH_PROCS=$procs from hosts.tsv nproc"
 	fi
 
 	# shellcheck disable=SC2088  # the tilde is for the PC's shell

@@ -334,5 +334,33 @@ for pc in pc00 pc01 pc02; do grep -q "^$pc shape clear" "$d/events.log" || pnote
 grep -q '^cluster down' "$d/events.log" || pnote "no cluster down"
 verdict "Ctrl-C mid-profile: shape clear on every PC, cluster down"
 
+# ---- Case 10: WEAK cores from the usable-CPU probe, not hosts.tsv nproc
+d="$(newdir)"
+setup_lab "$d" 3
+mkdir -p "$d/cg"
+printf '0::/lab\n' >"$d/proc-cgroup"
+awk -F'\t' 'BEGIN { OFS = "\t" } /^#/ { print; next } { print $1, $2, $3, "x", 16 }' "$d/hosts.tsv" >"$d/hosts.tsv.new" && mv "$d/hosts.tsv.new" "$d/hosts.tsv"
+c1="$(
+  export PP_NPROC=1 PP_CG_ROOT="$d/cg" PP_PROC_CGROUP="$d/proc-cgroup"
+  # shellcheck source=/dev/null
+  source "$CAMP/e24.sh"
+  # shellcheck disable=SC2034  # read by e24_cores
+  E24_PCS=(pc00 pc01 pc02)
+  BENCH_PROCS=2 e24_cores 2>/dev/null
+)"
+[[ "$c1" == 4 ]] || pnote "probe 1 per peer + BENCH_PROCS 2: got [$c1], want 4 (not 2 + 16 x 2)"
+c2="$(
+  # shellcheck source=/dev/null
+  source "$CAMP/e24.sh"
+  # shellcheck disable=SC2317  # called by lab_usable_cpus
+  lab_ssh() { return 255; }
+  # shellcheck disable=SC2034  # read by e24_cores
+  E24_PCS=(pc00 pc01 pc02)
+  BENCH_PROCS=2 e24_cores 2>/dev/null
+)"
+[[ "$c2" == 34 ]] || pnote "probe unreadable: got [$c2], want hosts.tsv 16 x 2 + 2 = 34"
+grep -q 'WEAK counts hosts.tsv nproc 16' "$d/campaign.log" || pnote "fallback to hosts.tsv not logged"
+verdict "WEAK sizing: usable-CPU probe per peer first; hosts.tsv nproc only when the probe fails, logged"
+
 echo "TOTAL: pass=$pass failed=$failed"
 exit "$failed"

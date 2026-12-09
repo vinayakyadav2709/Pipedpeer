@@ -74,7 +74,9 @@ main() {
 	local pc ip outdir="$LAB/logs/network" mbps pair avg mdev tcp dok ok=0
 	{
 		printf 'id,ip,iperf_mbps,rtt_avg_ms,rtt_mdev_ms,tcp4242,doctor_ok\n'
-		while IFS= read -r pc; do
+		# the PC list on fd 3: lab_ssh's ssh reads stdin and would eat the list
+		# after the first PC (only one row was written)
+		while IFS= read -r -u 3 pc; do
 			[[ "$pc" == "pc00" ]] && continue
 			if ! ip=$(lab_ip "$pc"); then
 				continue
@@ -123,7 +125,7 @@ main() {
 				printf '%s,%s,%s,%s,%s,%s,%s\n' "$pc" "$ip" "$mbps" "$avg" "$mdev" "$tcp" "$dok"
 			fi
 			ok=$((ok + 1))
-		done < <(_lab_available_hosts)
+		done 3< <(_lab_available_hosts)
 	} >"$LAB/network.csv"
 	lab_log "network: ok=$ok -> $LAB/network.csv"
 	if ((ok == 0)); then

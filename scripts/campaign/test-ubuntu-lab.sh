@@ -109,9 +109,15 @@ cmd_up() {
 			--memory "$mem" --memory-swap "$mem" "${sysd[@]}" "${cpuset[@]}" \
 			--network "$NET" --ip "$(pc_ip "$k")" "pp-ubu:$rel" >/dev/null
 	done
+	# a git worktree's .git is a file naming the main repo's git dir: mount
+	# that dir too (same path, read-only) so git in the driver (inventory,
+	# run records) can read the commit
+	local gitmnt=() common
+	common="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+	if [[ -f "$repo/.git" && -d "$common" ]]; then gitmnt=(-v "$common:$common:ro"); fi
 	rec container "$DRV"
 	$rt run -d --name "$DRV" --hostname "$DRV" --memory "${UBU_LAB_DRV_MEM:-3072m}" --memory-swap "${UBU_LAB_DRV_MEM:-3072m}" "${cpuset[@]}" \
-		-v "$repo:/repo:ro" -v "$VOL:/lab-results" \
+		-v "$repo:/repo:ro" "${gitmnt[@]}" -v "$VOL:/lab-results" \
 		-e LAB_RESULTS=/lab-results -e REPO=/repo -e PP_BINARY=/repo/bin/pipedpeer \
 		--network "$NET" --ip "$(drv_ip)" "$IMG_DRV" >/dev/null
 	$rt exec "$DRV" git config --global --add safe.directory /repo

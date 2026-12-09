@@ -97,6 +97,10 @@ ss_setup() {
 	export LAB_RETRY_SLEEP=1
 	export LAB_POLL_S=1
 	export CLUSTER_READY_S=2
+	# the usable-CPU probe on the fake PCs (fixture): 8 CPUs, no cgroup quota
+	mkdir -p "$dir/cg"
+	echo "0::/lab" >"$dir/proc-cgroup"
+	export PP_NPROC=8 PP_CG_ROOT="$dir/cg" PP_PROC_CGROUP="$dir/proc-cgroup"
 	set +e
 }
 
@@ -172,6 +176,8 @@ pc01  healthy  pc01  8c 1%   7.2 GiB   none 0     -
 EOF
 		export PIPEDPEER_STATUS_FILE="$d/status.txt"
 		export PY_FAKE_OUT=1
+		# no usable-CPU probe either (the count's first source)
+		export PP_NPROC=junk
 		bash "$REPO/scripts/campaign/cluster.sh" up 2 --systems dask
 		printf 'rc=%s\n' "$?"
 	) >"$d/log" 2>&1 || rc=$?
@@ -358,7 +364,27 @@ _probe_row() {
 t14() { _probe_row "ConnectionError: GCS unreachable" unknown "Ray probe keeps failing -> NOT-READY have=unknown and its stderr in the log"; }
 t15() { _probe_row "" 1 "Ray probe counts too few, no stderr -> NOT-READY have=1, no error line"; }
 
-t1; t2; t3; t4; t5; t6; t7; t8; t9; t10; t11; t12; t13; t14; t15
+# Dask workers per PC = the CPUs it can use (probe), hosts.tsv nproc only as
+# the fallback; GCP's hosts.tsv has id, ip, user only
+_cores_row() { # _cores_row <PP_NPROC> <cpu.max or ""> <3col 0|1> <want> <title>
+	local d
+	d="$(newdir)"
+	(
+		ss_setup "$d" 2
+		printf 'NAME  STATE    PATH  CPU     MEM FREE  GPU  JOBS  NOTE\npc00  healthy  self  8c 1%%   7.2 GiB   none 0     -\n' >"$d/status.txt"
+		export PIPEDPEER_STATUS_FILE="$d/status.txt" PY_FAKE_OUT=2 PP_NPROC="$1"
+		if [[ -n $2 ]]; then mkdir -p "$d/cg/lab"; echo "$2" >"$d/cg/lab/cpu.max"; fi
+		if [[ $3 == 1 ]]; then awk -F'\t' -v OFS='\t' '/^#/ { print "#id", "ip", "user"; next } { print $1, $2, $3 }' "$d/hosts.tsv" >"$d/h.tmp" && mv "$d/h.tmp" "$d/hosts.tsv"; fi
+		bash "$REPO/scripts/campaign/cluster.sh" up 2 --systems dask
+	) >"$d/log" 2>&1 || true
+	[[ "$(grep -c -- "--nworkers $4 --nthreads 1" "$d/units.log" 2>/dev/null)" == 2 ]] || pnote "want --nworkers $4 on both PCs: $(grep lab-dask-worker "$d/units.log" 2>/dev/null | tr '\n' '|')"
+	verdict "$5"
+}
+t16() { _cores_row 4 "" 1 4 "hosts.tsv without nproc (GCP), probe 4 -> --nworkers 4"; }
+t17() { _cores_row 16 "200000 100000" 0 2 "PC capped at 2 CPUs (cpu.max) under nproc 16 -> --nworkers 2"; }
+t18() { _cores_row junk "" 0 8 "probe unreadable -> hosts.tsv nproc 8"; }
+
+t1; t2; t3; t4; t5; t6; t7; t8; t9; t10; t11; t12; t13; t14; t15; t16; t17; t18
 printf '\n'
 total=$((pass + failed))
 if ((failed == 0)); then

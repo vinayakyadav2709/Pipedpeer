@@ -453,7 +453,13 @@ _cluster_ray_mem_check() {
 # cap. Empty when the PC has no usable core count (so the worker is skipped).
 _cluster_dask_cores() {
 	local pc="$1" base="" cap="" eff="" k
-	base="$(awk -F'\t' -v pc="$pc" '$1 == pc { print $5; exit }' "$LAB/hosts.tsv" 2>/dev/null || true)"
+	# the CPUs the PC can use (cgroup quota, affinity), as Ray gets them; the
+	# nproc column of hosts.tsv only when the probe fails (GCP's hosts.tsv
+	# has no such column)
+	if ! base="$(lab_usable_cpus "$pc")"; then
+		base="$(awk -F'\t' -v pc="$pc" '$1 == pc { print $5; exit }' "$LAB/hosts.tsv" 2>/dev/null || true)"
+		lab_log "dask: $pc's usable CPU count unreadable; hosts.tsv nproc [$base]"
+	fi
 	if [[ ! "$base" =~ ^[0-9]+$ ]] || ((base < 1)); then
 		printf ''
 		return 0
@@ -561,6 +567,31 @@ for n in ray.nodes():
 
 # --- up / down --------------------------------------------------------------
 
+# _cluster_ray_token <head> <pc>...: Ray 2.5x and later start with token
+# authentication on, and "ray start --head" aborts without a token. As Ray's
+# docs ask, the head makes one once (ray get-auth-token --generate keeps it in
+# ~/.ray/auth_token) and every other Ray PC gets the same file (mode 600; the
+# token goes over ssh stdin, never into a log or a command line). The submit
+# scripts and "ray status" run on the head and read the same file. A Ray
+# without that command (older pins) starts as before, logged.
+_cluster_ray_token() {
+	local head="$1" tok pc
+	shift
+	# shellcheck disable=SC2016  # expanded on the PC
+	if ! tok="$(lab_ssh "$head" '~/pipedpeer-lab/venv/bin/ray get-auth-token --generate 2>/dev/null')" || [[ -z $tok ]]; then
+		lab_log "up: no Ray auth token from $head (ray get-auth-token failed: a Ray without token auth?); Ray starts without one"
+		return 0
+	fi
+	for pc in "$@"; do
+		# shellcheck disable=SC2016
+		if ! printf '%s' "$tok" | lab_ssh "$pc" 'umask 077 && mkdir -p ~/.ray && cat >~/.ray/auth_token.tmp && mv ~/.ray/auth_token.tmp ~/.ray/auth_token'; then
+			lab_log "up: could not put the Ray auth token on $pc"
+			return 1
+		fi
+	done
+	lab_log "up: Ray auth token from $head on $# PC(s) (~/.ray/auth_token)"
+}
+
 cluster_up() {
 	_cluster_parse_args "$@"
 	# a failed worker in an earlier call must not fail this one
@@ -615,6 +646,7 @@ cluster_up() {
 		if ((_CLUSTER_WORKER_FAILED)); then
 			_cluster_fail "up: a PC has too little memory for Ray; nothing of Ray was started" || return 1
 		fi
+		_cluster_ray_token "${CLUSTER_IDS[@]}" || _cluster_fail "up: the Ray auth token could not be put on every PC" || return 1
 		if ! lab_ssh "$pc00_id" "systemd-run --user --unit=lab-ray --collect ~/pipedpeer-lab/venv/bin/ray start --head --port=6379$(_cluster_ray_cpus_flag "$pc00_id")$(_cluster_ray_mem_flag "$pc00_id") --block"; then
 			_cluster_fail "up: could not start the Ray head on $pc00_id" || return 1
 		fi

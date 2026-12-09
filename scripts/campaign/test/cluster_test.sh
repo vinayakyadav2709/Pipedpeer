@@ -150,6 +150,40 @@ fx() { # fx <file> <<'EOF' ...: write a saved status text
 
 # --- the table ------------------------------------------------------------
 
+# Ray with token auth (2.5x+): the head's token reaches every Ray PC before any
+# ray start, never the log; a Ray without get-auth-token starts as before
+t13() {
+	local d
+	d="$(newdir)"
+	(
+		ss7_setup "$d" 3
+		printf 'NAME  STATE    PATH  CPU     MEM FREE  GPU  JOBS  NOTE\npc00  healthy  self  8c 1%%   7.2 GiB   none 0     -\n\n' >"$d/status.txt"
+		export PIPEDPEER_STATUS_FILE="$d/status.txt" PY_FAKE_OUT=3
+		for pc in pc00 pc01 pc02; do
+			mkdir -p "$d/$pc/pipedpeer-lab/venv/bin"
+			printf '#!/usr/bin/env bash\nif [ "$1" = get-auth-token ]; then mkdir -p ~/.ray; [ -s ~/.ray/auth_token ] || printf TOK123SECRET >~/.ray/auth_token; cat ~/.ray/auth_token; fi\nexit 0\n' >"$d/$pc/pipedpeer-lab/venv/bin/ray"
+			chmod +x "$d/$pc/pipedpeer-lab/venv/bin/ray"
+		done
+		bash "$REPO/scripts/campaign/cluster.sh" up 3 --systems ray
+	) >"$d/log" 2>&1 || true
+	for pc in pc01 pc02; do
+		[[ "$(cat "$d/$pc/.ray/auth_token" 2>/dev/null)" == TOK123SECRET ]] || pnote "$pc has no copy of the head's token"
+		[[ "$(stat -c %a "$d/$pc/.ray/auth_token" 2>/dev/null)" == 600 ]] || pnote "$pc token not mode 600"
+	done
+	grep -q 'ray start --head' "$d/units.log" 2>/dev/null || pnote "head not started"
+	! grep -rq TOK123SECRET "$d/campaign.log" "$d/log" "$d/units.log" 2>/dev/null || pnote "the token reached a log"
+	d="$(newdir)"
+	(
+		ss7_setup "$d" 2
+		printf 'NAME  STATE    PATH  CPU     MEM FREE  GPU  JOBS  NOTE\npc00  healthy  self  8c 1%%   7.2 GiB   none 0     -\n\n' >"$d/status.txt"
+		export PIPEDPEER_STATUS_FILE="$d/status.txt" PY_FAKE_OUT=2
+		bash "$REPO/scripts/campaign/cluster.sh" up 2 --systems ray
+	) >"$d/log" 2>&1 || true
+	grep -q 'ray start --head' "$d/units.log" 2>/dev/null || pnote "without get-auth-token the head was not started"
+	grep -q 'no Ray auth token' "$d/campaign.log" 2>/dev/null || pnote "the missing token command is not logged"
+	verdict "ray token auth: the head's token on every Ray PC (600) before ray start, never logged; old Ray starts as before"
+}
+
 # status text with 3 healthy + 1 stale, n=3 -> ready (count 3)
 t1() {
 	local d rc=0
@@ -591,6 +625,7 @@ t10
 t11
 t11m
 t12
+t13
 printf '\n'
 
 total=$((pass + failed))

@@ -50,7 +50,12 @@ die() { echo "run-paper.sh: $*" >&2; exit 1; }
 # drv <cmd>: a shell command on the driver.
 drv() {
 	if [[ $BACKEND == local ]]; then
-		"${LOCAL_EXEC[@]}" "$1"
+		# the container does not inherit this shell: hand over the campaign's
+		# knobs (E23_*, E24_*, E5_*, CLUSTER_*, RAYWATCH_*) set here, e.g. a
+		# rehearsal's CLUSTER_READY_S
+		local pre="" v
+		while IFS= read -r v; do pre+="export $v=$(q "${!v}"); "; done < <(compgen -e | grep -E '^(E2[34]|E5|CLUSTER|RAYWATCH)_' || true)
+		"${LOCAL_EXEC[@]}" "$pre$1"
 	elif [[ ${RP_ON_DRIVER:-0} == 1 ]]; then
 		bash -c "$1"
 	else
@@ -141,20 +146,52 @@ be_create() {
 be_ready() {
 	if [[ $BACKEND == local ]]; then
 		is_done local.scan && return 0
-		UBU_LAB_SKIP="4 5 6 7 8" "$LOCAL_LAB" test && mark_done local.scan
+		UBU_LAB_N="${RP_LOCAL_N:-5}" UBU_LAB_SKIP="4 5 6 7 8" "$LOCAL_LAB" test && mark_done local.scan
 	else
 		"$GCP_DIR/vms.sh" wait "$1" "$2"
 	fi
 }
+# local_cpus <set>: CPU quota per PC of the set on the local backend, submitter
+# first (RP_LOCAL_CPUS_<set, - as _> overrides): the GCP shapes scaled to a
+# 15-CPU host, the submitter at 2 so the peers carry the work.
+local_cpus() {
+	local v="RP_LOCAL_CPUS_${1//-/_}" n
+	if [[ -n ${!v:-} ]]; then printf '%s\n' "${!v}"; return; fi
+	case "$1" in
+		smoke) echo "2 4 2" ;;
+		uneven-small) echo "2 4 2 1" ;;
+		uneven) echo "2 4 4 2 1" ;;
+		even) echo "2 2 2 2" ;;
+		scale-*) n="${1#scale-}"; printf '2%s\n' "$(printf ' 1%.0s' $(seq 1 "$n"))" ;;
+		*) return 1 ;;
+	esac
+}
+
 be_hosts() {
 	if [[ $BACKEND == local ]]; then
 		# scan.sh wrote hosts.tsv in the driver; the set is the first PCs.
-		local n pcs
+		local n pcs have k=0 c
+		local -a cpus=()
 		n="$(vm_names_for "$1" | wc -l)"
+		have="$(drv "awk -F'\t' '!/^#/ && NF >= 3 && \$1 ~ /^pc/' $(q "$DLAB/hosts.tsv") | wc -l")"
+		if ((have < n)); then echo "FAILED local: set $1 needs $n PCs, the lab has $have (RP_LOCAL_N)"; return 1; fi
+		read -r -a cpus <<<"$(local_cpus "$1")" || { echo "FAILED local: no CPU quota for set $1 (RP_LOCAL_CPUS_<set>)"; return 1; }
+		# quota per container (docker update --cpus, cgroup cpu.max), logged
+		for c in "${cpus[@]}"; do
+			k=$((k + 1))
+			"${RP_LOCAL_RT:-docker}" update --cpus "$c" "ubu$k" >/dev/null || { echo "FAILED local: cpu quota $c on ubu$k"; return 1; }
+			drv "printf '%s\tpc%02d\tubu%d\tcpus=%s\n' $(q "$1") $((k - 1)) $k $c >>$(q "$DLAB/cpu-quota.tsv")"
+		done
 		pcs="$(seq -f 'pc%02g' 0 $((n - 1)) | paste -sd,)"
-		drv "printf 'set\tpcs\tlayout\n%s\t%s\tlocal\n' $(q "${1/uneven-small/uneven}") $(q "$pcs") >$(q "$DLAB/sets.tsv")"
+		# set labels as hosts.sh writes them; links: the zone-delay profiles
+		# (netem delay stands in for the regions), cable for the smoke, lan
+		# (+ cable at 16) for scale
+		local label="$1" lp
+		case "$1" in uneven-small | smoke) label=uneven ;; scale-*) label=scale ;; esac
+		case "$1" in smoke) lp="cable:30" ;; scale-16) lp="${GCP_PROFILES[scale16]}" ;; scale-*) lp="${GCP_PROFILES[scale]}" ;; *) lp="${GCP_PROFILES[zone-delay]}" ;; esac
+		drv "printf 'set\tpcs\tlayout\n%s\t%s\tlocal\n' $(q "$label") $(q "$pcs") >$(q "$DLAB/sets.tsv")"
 		drv "printf 'profile\tdelay_ms\n' >$(q "$DLAB/profiles.tsv")"
-		for pd in ${GCP_PROFILES[zone-delay]}; do
+		for pd in $lp; do
 			drv "printf '%s\t%s\n' $(q "${pd%%:*}") $(q "${pd##*:}") >>$(q "$DLAB/profiles.tsv")"
 		done
 	else
@@ -190,14 +227,55 @@ network_baseline() {
 	drv "cd $(q "$DCAMP") && source ./lib.sh && for pc in \$(awk -F'\t' '!/^#/ && NF >= 3 { print \$1 }' $(q "$DLAB/hosts.tsv")); do lab_ssh \$pc 'sudo bash ~/pipedpeer-lab/shape.sh clear' >/dev/null; done"
 }
 
+preflight_note() {
+	local line
+	drv "cd $(q "$DCAMP") && { ./preflight.sh >/dev/null 2>&1 || true; } && cp $(q "$DLAB/preflight.txt") $(q "$DLAB/preflight-$1.txt") && grep '^PREFLIGHT .* FAIL ' $(q "$DLAB/preflight.txt") || true" |
+		while IFS= read -r line; do blocker "NOTE $1 $line"; done
+}
+
+# campaign_write <layouts> <sets>: $DLAB/e23-campaign.tsv, one row per E23 set
+# block and link profile, labelled as hosts.sh labels sets.tsv (the local
+# backend: layout local, the zone-delay profiles, as be_hosts writes them).
+campaign_write() {
+	local layout set_ label llabel pd prof rows pcs
+	rows="$(printf 'layout\tset\tpcs\tprofile\tdelay_ms')"
+	for layout in $1; do
+		for set_ in $2; do
+			case "$set_" in uneven-small | smoke) label=uneven ;; *) label="$set_" ;; esac
+			case "$layout" in zone-delay) llabel=zone ;; smoke) llabel=regions ;; *) llabel="$layout" ;; esac
+			prof="${GCP_PROFILES[$layout]}"
+			if [[ $BACKEND == local ]]; then
+				llabel=local prof="${GCP_PROFILES[zone-delay]}"
+				pcs="$(local_cpus "$set_" | wc -w)" && pcs="$(seq -f 'pc%02g' 0 $((pcs - 1)) | paste -sd,)"
+			else
+				pcs="$(vm_names_for "$set_" | while read -r n; do vm_field "$n" 2; done | paste -sd,)"
+			fi
+			for pd in $prof; do rows+=$'\n'"$llabel"$'\t'"$label"$'\t'"$pcs"$'\t'"${pd%%:*}"$'\t'"${pd##*:}"; done
+		done
+	done
+	mkdir -p "$RP_STATE"
+	printf '%s\n' "$rows" >"$RP_STATE/e23-campaign.tsv"
+}
+
 e23_run() {
-	local extra=""
-	if [[ $1 == smoke ]]; then extra="E23_WORKLOADS=$GCP_SMOKE_WORKLOADS E23_REPEATS=1 "; fi
+	# e23.sh takes its point list and repeats as flags only (E23_WORKLOADS in
+	# the environment is overwritten by e23.sh itself); RP_E23_ARGS adds flags
+	# for a rehearsal (e.g. "--workloads GT5_2,A821 --repeats 1")
+	local extra="${RP_E23_ARGS:-}"
+	if [[ $1 == smoke ]]; then extra="--workloads $GCP_SMOKE_WORKLOADS --repeats 1"; fi
+	# the rehearsal's arm medians let the budget cut repeats on clear-cut points first
+	local reh="${RP_E23_REHEARSAL:-$DREPO/docs/benchmarks/rehearsal-1b/e23-points.csv}"
+	if drv "test -s $(q "$reh")"; then extra+=" --rehearsal $reh"; else gcp_log "e23: no rehearsal points file $reh; the repeat cut is skipped"; fi
 	if ! drv "test -x $(q "$DCAMP/e23.sh")"; then echo "e23.sh is missing in the checkout"; return 1; fi
+	if [[ -s $RP_STATE/e23-campaign.tsv ]]; then
+		drv "printf '%s\n' $(q "$(cat "$RP_STATE/e23-campaign.tsv")") >$(q "$DLAB/e23-campaign.tsv")"
+	else
+		drv "rm -f $(q "$DLAB/e23-campaign.tsv")"
+	fi
 	if ! drv "grep -q E23_RAY_GUARD $(q "$DCAMP/e23.sh")"; then
 		blocker "NOTE e23.sh does not read E23_RAY_GUARD: no Ray watchdog for this run"
 	fi
-	drv "cd $(q "$DCAMP") && ${extra}E23_RAY_GUARD=$(q "$DGCP/raywatch.sh") LAB_RESULTS=$(q "$DLAB") ./e23.sh"
+	drv "cd $(q "$DCAMP") && E23_RAY_GUARD=$(q "$DGCP/raywatch.sh") LAB_RESULTS=$(q "$DLAB") ./e23.sh $extra"
 }
 
 # set_block <mode> <layout> <set> <e23|e24> <first 0|1> <delete|keep>: one
@@ -212,11 +290,17 @@ set_block() {
 	step "$k.ready" ready be_ready "$set_" "$layout"
 	step "$k.hosts" hosts be_hosts "$set_" "$layout"
 	RAW_TAG="$k" RAW_SINCE="$(cat "$RP_STATE/since-$k" 2>/dev/null || date +%s | tee "$RP_STATE/since-$k")"
-	step "$k.facts" facts drv "cd $(q "$DCAMP") && LAB_RESULTS=$(q "$DLAB") RP_CAMPAIGN_DIR=$(q "$DCAMP") $(q "$DGCP/rawcapture.sh") facts $(q "$k")"
 	step "$k.inventory" inventory drv "cd $(q "$DCAMP") && ./inventory.sh && ./clocks.sh"
 	step "$k.install" install drv "cd $(q "$DCAMP") && PP_BINARY=$(q "$DREPO/bin/pipedpeer") ./install.sh dev"
+	# workload files into each PC's work dir (calibrate and every run need them)
+	step "$k.stage" stage drv "cd $(q "$DCAMP") && ./stage.sh"
+	# preflight: recorded, never fatal (a 4 GB peer is under its 4 GiB worker
+	# line); each FAIL line is a NOTE in BLOCKERS.md
+	step "$k.preflight" preflight preflight_note "$k"
 	step "once.pins" pins drv "cd $(q "$DCAMP") && ./pins.sh"
 	step "$k.venv" venv drv "cd $(q "$DCAMP") && ./venv.sh"
+	# facts after install and venv, so pipedpeer, the venv and nix are there to report
+	step "$k.facts" facts drv "cd $(q "$DCAMP") && LAB_RESULTS=$(q "$DLAB") RP_CAMPAIGN_DIR=$(q "$DCAMP") $(q "$DGCP/rawcapture.sh") facts $(q "$k")"
 	step "once.calibrate" calibrate drv "cd $(q "$DCAMP") && ./calibrate.sh"
 	step "$k.network" network network_baseline "$pkey" "$set_"
 	step "$k.sampler" sampler drv "cd $(q "$DCAMP") && LAB_RESULTS=$(q "$DLAB") RP_CAMPAIGN_DIR=$(q "$DCAMP") $(q "$DGCP/rawcapture.sh") sampler-start $(q "$k")"
@@ -235,7 +319,7 @@ set_block() {
 # profiles.tsv and E24_N_PEERS, and wraps Ray runs with E23_RAY_GUARD.
 e24_run() {
 	if ! drv "test -x $(q "$DCAMP/e24.sh")"; then echo "e24.sh is missing in the checkout"; return 1; fi
-	drv "cd $(q "$DCAMP") && E24_N_PEERS=$1 E23_RAY_GUARD=$(q "$DGCP/raywatch.sh") LAB_RESULTS=$(q "$DLAB") ./e24.sh"
+	drv "cd $(q "$DCAMP") && E24_N_PEERS=$1 E23_RAY_GUARD=$(q "$DGCP/raywatch.sh") LAB_RESULTS=$(q "$DLAB") ./e24.sh ${RP_E24_ARGS:-}"
 }
 
 inner() {
@@ -249,6 +333,10 @@ inner() {
 		export GCP_LABPC_SHA256="${GCP_LABPC_SHA256:-$(sha256sum "$LAB/serve/lab-pc.sh" | cut -d' ' -f1)}"
 	fi
 	if [[ $mode == smoke ]]; then layouts=smoke sets=smoke; else layouts="$GCP_LAYOUTS" sets="$GCP_SETS"; fi
+	# E23's budget covers every set block of the run: the campaign file is kept
+	# in RP_STATE (the driver may not exist yet) and copied before each e23;
+	# the smoke is one block and has none
+	if [[ $mode == run ]]; then campaign_write "$layouts" "$sets"; else rm -f "$RP_STATE/e23-campaign.tsv"; fi
 	for layout in $layouts; do
 		first=1
 		for set_ in $sets; do
@@ -285,8 +373,11 @@ status_inner() {
 	fi
 	echo "RUNS done=${done_:-0} total=$total ETA=$eta"
 	echo "LAST-ERROR $(tail -1 "$RP_STATE/errors.log" 2>/dev/null || echo none)"
-	echo "RAY $(cat "$LAB/raywatch.state" 2>/dev/null || echo "not checked yet") stalls=$(grep -c RAY-STALL "$LAB/BLOCKERS.md" 2>/dev/null || echo 0)"
-	echo "BLOCKERS $(grep -c . "$LAB/BLOCKERS.md" 2>/dev/null || echo 0) lines; last: $(tail -1 "$LAB/BLOCKERS.md" 2>/dev/null || echo none)"
+	local stalls nb
+	stalls="$(grep -c RAY-STALL "$LAB/BLOCKERS.md" 2>/dev/null || true)"
+	nb="$(grep -c . "$LAB/BLOCKERS.md" 2>/dev/null || true)"
+	echo "RAY $(cat "$LAB/raywatch.state" 2>/dev/null || echo "not checked yet") stalls=${stalls:-0}"
+	echo "BLOCKERS ${nb:-0} lines; last: $(tail -1 "$LAB/BLOCKERS.md" 2>/dev/null || echo none)"
 	[[ $BACKEND == gcp ]] && echo "COST about $(cost_inr) INR so far (estimate; stop at $GCP_COST_STOP_INR)"
 	return 0
 }
@@ -362,7 +453,13 @@ systemd-run --user --unit=$UNIT --collect $envs bash \$HOME/Pipedpeer/scripts/ca
 }
 
 cmd_fetch() {
-	if [[ $BACKEND == local ]]; then pack_inner; return; fi
+	if [[ $BACKEND == local ]]; then
+		# the runs live in the driver container's volume: copy them out first
+		mkdir -p "$LAB"
+		"${RP_LOCAL_RT:-docker}" cp "${RP_LOCAL_DRV:-ubudrv}:$DLAB/." "$LAB/" || die "local fetch: copying $DLAB out of the driver container failed"
+		pack_inner
+		return
+	fi
 	local line path
 	line="$(drv "RP_ON_DRIVER=1 bash \$HOME/Pipedpeer/scripts/campaign/gcp/run-paper.sh _pack" | grep '^PACKED ' | tail -1)"
 	path="${line#PACKED }"
@@ -399,7 +496,8 @@ case "${1:-}" in
 		if [[ $BACKEND == local ]]; then echo "QUOTA OK (local backend: no cloud quota)"; exit 0; fi
 		exec "$GCP_DIR/quota.sh" ;;
 	up)
-		if [[ $BACKEND == local ]]; then "$LOCAL_LAB" up; exit; fi
+		# the lab of RP_LOCAL_N PCs the run's create step expects (marked done)
+		if [[ $BACKEND == local ]]; then be_create local local; exit; fi
 		cmd_up ;;
 	smoke) cmd_start smoke ;;
 	run) cmd_start run ;;

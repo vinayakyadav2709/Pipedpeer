@@ -470,12 +470,19 @@ e24_set() {
 		echo "E24-NOTE sets.tsv has no set ${E24_SET_WANT:-scale}; using $E24_SET" >&2
 }
 
-# e24_cores: the submitter's BENCH_PROCS plus each peer's cores (hosts.tsv
-# column 5, else E24_PEER_CORES) for the WEAK size.
+# e24_cores: the submitter's BENCH_PROCS plus each peer's usable cores (the
+# cgroup-aware probe, lab_usable_cpus; else hosts.tsv column 5, which is the
+# host's nproc in the container lab and absent on GCP; else E24_PEER_CORES)
+# for the WEAK size.
 e24_cores() {
 	local pc c total="${BENCH_PROCS:?BENCH_PROCS not in sizes.env}"
 	for pc in "${E24_PCS[@]:1}"; do
+		if c="$(lab_usable_cpus "$pc")"; then
+			total=$((total + c))
+			continue
+		fi
 		c="$(awk -F'\t' -v pc="$pc" '$1 == pc { print $5; exit }' "$LAB/hosts.tsv")"
+		[[ "$c" =~ ^[0-9]+$ ]] && lab_log "E24: $pc usable CPUs unreadable; WEAK counts hosts.tsv nproc $c"
 		if [[ ! "$c" =~ ^[0-9]+$ ]]; then
 			c="${E24_PEER_CORES:-2}"
 			lab_log "E24: no core count for $pc in hosts.tsv; WEAK counts it as $c"
