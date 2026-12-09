@@ -156,14 +156,14 @@ scan_local_ips() {
 scan_read_line() {
 	local ip="$1" u line
 	if line="$(ssh -F "$ssh_config" -o User=root "$ip" -- \
-		"cat /var/lib/pipedpeer-lab/lab-pc.line" 2>/dev/null)" && [[ -n "${line// /}" ]]; then
+		"cat /var/lib/pipedpeer-lab/lab-pc.line" 2>/dev/null </dev/null)" && [[ -n "${line// /}" ]]; then
 		printf '%s\n' "$line"
 		return 0
 	fi
 	u="${user_override:-${LAB_USER:-lab}}"
 	lab_log "scan: $ip: root login gave no LAB-PC line; trying user $u"
 	if line="$(ssh -F "$ssh_config" -o User="$u" "$ip" -- \
-		"cat /var/lib/pipedpeer-lab/lab-pc.line" 2>/dev/null)" && [[ -n "${line// /}" ]]; then
+		"cat /var/lib/pipedpeer-lab/lab-pc.line" 2>/dev/null </dev/null)" && [[ -n "${line// /}" ]]; then
 		printf '%s\n' "$line"
 		return 0
 	fi

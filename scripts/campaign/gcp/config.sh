@@ -31,10 +31,12 @@ GCP_IMAGE_FAMILY=ubuntu-2404-lts-amd64
 GCP_IMAGE_PROJECT=ubuntu-os-cloud
 GCP_DISK_GB=30
 GCP_DISK_TYPE=pd-balanced
-GCP_MAX_RUN=24h           # cost backstop on every measured VM (then deleted); pc00 lives ~16 h
+# Cost backstop (--max-run-duration, then deleted): a measured VM gets its
+# planned hours + GCP_BACKSTOP_MARGIN_PCT (pc00: the whole run; see the run
+# plan below); the driver lives from `up` through smoke, run and fetch.
 GCP_DRIVER=pp-driver
 GCP_DRIVER_TYPE=e2-standard-2
-GCP_DRIVER_MAX_RUN=48h
+GCP_DRIVER_MAX_RUN=96h
 GCP_DRIVER_SA=pp-driver   # service account id; role below on the project
 GCP_DRIVER_ROLE=roles/compute.instanceAdmin.v1
 GCP_LAB_USER=lab
@@ -82,6 +84,27 @@ GCP_QUOTA_NEED=(
 	"us-west1 SSD_TOTAL_GB 60 GCP_LAYOUTS='zone zone-delay'"
 	"global CPUS_ALL_REGIONS 72 GCP_SCALE_NS='4 8 16' (N max 16: needs 38; under 24 also GCP_SETS=uneven-small)"
 )
+
+# Run plan, hours. The up-front estimate (run-paper.sh estimate), every VM's
+# --max-run-duration and the status ETA use these until the driver's own
+# e23.sh/e24.sh --estimate after calibrate replaces the E23/E24 parts. E23 per
+# layout.set: e23.sh --estimate at GCP_E23_BUDGET_H on the rehearsal's
+# calibration fixture (BENCH_PROCS=4, 15 s per run; docs/benchmarks/
+# rehearsal-1b.md): uneven x every profile with the ablation and the feat extras
+# (first-run, busy peer, unsteady), even x cable; even x lan and even x fibre are
+# cut, so zone.even has no E23 point and its block is skipped.
+GCP_E23_BUDGET_H="${GCP_E23_BUDGET_H:-32}" # E23 cap over the whole run, incl. ablation and feat
+declare -A GCP_EST_E23_H=([zone.uneven]=9.12 [zone.even]=0 [regions.uneven]=15.10 [regions.even]=7.03)
+GCP_EST_E23_OTHER_H=25   # a layout.set not in the table (quota fallbacks): the largest block, rounded up
+GCP_EST_ABLATION_H=0.8   # within the E23 hours: the floor ablation (0.25x, 4x)
+GCP_EST_FEAT_H=1.68      # within the E23 hours: first-run arm, busy peer, unsteady profile
+GCP_EST_E24_H=4.0        # e24.sh --estimate after its own cuts (E24_BUDGET_H 4), all N
+GCP_EST_SETUP_H=0.75     # per set block: create, LAB-PC wait, install, stage, venv, network baseline, raw pull
+GCP_EST_E5_H=0.5         # E5, once per layout
+GCP_EST_ONCE_H=0.75      # first block only: pins, calibrate, interception start-up, run overhead
+GCP_EST_SMOKE_H=1.5      # the whole smoke
+GCP_BACKSTOP_MARGIN_PCT=50
+GCP_BACKSTOP_MIN_H=4
 
 # Cost guard (estimate from VM lifetimes; the bill is the truth).
 GCP_PRICE_VCPU_H_USD=0.0422     # t2d on demand, us-central1, per vCPU hour

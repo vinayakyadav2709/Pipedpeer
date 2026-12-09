@@ -33,7 +33,7 @@ while (($#)); do
 		--iface) iface="${2:?--iface needs a value}"; shift 2 ;;
 		--delay-ms) delay="${2:?--delay-ms needs a value}"; shift 2 ;;
 		-h | --help) usage; exit 0 ;;
-		*) usage >&2; exit 1 ;;
+		*) usage >&2; die "unknown argument $1" ;;
 	esac
 done
 state_dir="${SHAPE_STATE_DIR:-/run/pipedpeer-shape}"

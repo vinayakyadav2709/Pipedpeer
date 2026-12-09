@@ -1,7 +1,11 @@
 .PHONY: build console console-optional install test test-integration test-net fmt lint lab-up lab-down lab-fail lab-nat lab-emu-up lab-emu-down shim-check campaign-test campaign-lint campaign-test-files
 
+# The version `pipedpeer --version` prints: dev-<commit>[-dirty] from
+# scripts/build-version.sh, so a measurement names the binary that ran.
+PP_VERSION ?= $(shell bash $(CURDIR)/scripts/build-version.sh)
+
 build: console-optional
-	cd src && CGO_ENABLED=0 go build -o ../bin/pipedpeer .
+	cd src && CGO_ENABLED=0 go build -ldflags "-X main.version=$(PP_VERSION)" -o ../bin/pipedpeer .
 
 # Builds the `pipedpeer console` frontend into src/internal/console/web/dist,
 # which the Go build embeds.
@@ -48,6 +52,7 @@ campaign-test:
 campaign-test-files:
 	bash scripts/campaign/test/run_all_test.sh
 	bash scripts/campaign/test/gcp_test.sh
+	bash scripts/campaign/test/overhead_test.sh
 	bash scripts/campaign/test/lib_test.sh
 	bash scripts/campaign/test/inventory_test.sh
 	bash scripts/campaign/test/cluster_test.sh

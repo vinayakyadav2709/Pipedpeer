@@ -584,7 +584,7 @@ _cluster_ray_token() {
 	fi
 	for pc in "$@"; do
 		# shellcheck disable=SC2016
-		if ! printf '%s' "$tok" | lab_ssh "$pc" 'umask 077 && mkdir -p ~/.ray && cat >~/.ray/auth_token.tmp && mv ~/.ray/auth_token.tmp ~/.ray/auth_token'; then
+		if ! printf '%s' "$tok" | lab_ssh_stdin "$pc" 'umask 077 && mkdir -p ~/.ray && cat >~/.ray/auth_token.tmp && mv ~/.ray/auth_token.tmp ~/.ray/auth_token'; then
 			lab_log "up: could not put the Ray auth token on $pc"
 			return 1
 		fi

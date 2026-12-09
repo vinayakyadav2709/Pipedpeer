@@ -58,7 +58,7 @@ E24_D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$E24_D/e23.sh"
 # shellcheck source=/dev/null
 . "$E24_D/e19.sh"
-E24_COLS="set,n_peers,profile,workload,system,repeat,wall_s,result_ok,run_id,gate_choice,remote_items,local_items,join_s,emulated,git_commit"
+E24_COLS="set,n_peers,profile,workload,system,repeat,wall_s,result_ok,run_id,gate_choice,remote_items,local_items,join_s,emulated,git_commit,pp_version"
 E24_WORKLOADS="NOOP,WEAK,STRONG,COLD"
 E24_PLAIN_REPS=3
 
@@ -206,7 +206,7 @@ e24_row() {
 	mkdir -p "$LAB/analysis-input"
 	[[ -s "$out" ]] || printf '%s\n' "$E24_COLS" >"$out"
 	line="$(E24R_RUNS="$LAB/runs.jsonl" E24R_CSV="$out" E24R_T0="$LAB/e24-cold-t0.tsv" \
-		E24R_EMU="$(e23_emulated "$4" "$3" "$5")" python3 - "$@" <<'PY'
+		E24R_COLS="$E24_COLS" E24R_EMU="$(e23_emulated "$4" "$3" "$5")" python3 - "$@" <<'PY'
 import collections, csv, json, os, sys
 
 set_, n_peers, profile, layout, delay, w, system, rep, run_id = sys.argv[1:10]
@@ -269,12 +269,19 @@ if rec.get("result_ok") is None and w != "WEAK":
 row = {"set": set_, "n_peers": "0" if system == "plain" else n_peers, "profile": profile,
        "workload": w, "system": system, "repeat": rep, "wall_s": str(wall), "result_ok": str(ok),
        "run_id": run_id, "join_s": join, "emulated": os.environ["E24R_EMU"],
-       "git_commit": rec.get("git_commit") or "", **gate}
+       "git_commit": rec.get("git_commit") or "",
+       # the daemon version on the submit PC when the run started: the binary
+       # that ran (make build stamps dev-<commit>); git_commit is the checkout
+       "pp_version": rec.get("pipedpeer_version") or "", **gate}
 path = os.environ["E24R_CSV"]
 with open(path, newline="") as fh:
     rd = csv.DictReader(fh)
-    cols = rd.fieldnames
+    cols = list(rd.fieldnames or [])
     rows = [r for r in rd if r["run_id"] != run_id]
+added = [c for c in os.environ["E24R_COLS"].split(",") if c not in cols]
+if added:
+    cols += added
+    msg.append("e24.csv had no column %s: appended, earlier rows empty there" % ",".join(added))
 rows.append(row)
 
 # WEAK: no reference, so the majority checksum among the WEAK runs at one N
@@ -559,6 +566,7 @@ e24_main() {
 	export CAMPAIGN_SUBMIT_PC="${E24_PCS[0]}"
 	PIPEDPEER_VERSION="$(_get_version)"
 	export PYRUN_GIT_COMMIT PIPEDPEER_VERSION
+	e23_binary_note
 	trap e24_cleanup EXIT
 	trap 'exit 130' INT
 	trap 'exit 143' TERM

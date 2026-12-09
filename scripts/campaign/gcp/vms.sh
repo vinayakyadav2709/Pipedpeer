@@ -13,7 +13,9 @@
 # create needs GCP_DRIVER_IP and GCP_LABPC_SHA256 (run-paper.sh sets them from
 # the driver's serve.sh): the startup script fetches lab-pc.sh from the driver,
 # checks its sha256 and runs it. Every VM gets --max-run-duration (cost
-# backstop, then deleted), no external address, no service account.
+# backstop, then deleted: common.sh gcp_max_run, its planned hours + 50 %;
+# pc00 the whole run), no external address, no service account; each VM's
+# backstop is logged to $LAB/gcp-vm-backstops.tsv.
 # Each create/delete is appended to $LAB/gcp-vm-events.tsv for the cost estimate.
 set -euo pipefail
 # shellcheck source=scripts/campaign/gcp/common.sh
@@ -26,10 +28,10 @@ event() { printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$1" "$2" "$3" >>"$EVENTS"; }
 
 existing() { gcp_instances | awk -F'\t' '{ print $1 }'; }
 
-# create: the missing VMs of the set, one gcloud call per (zone, type) group,
-# so a 32-peer set is one call. Existing names are reused.
+# create: the missing VMs of the set, one gcloud call per (zone, type,
+# backstop) group, so a 32-peer set is one call. Existing names are reused.
 create() {
-	local set="$1" layout="$2" name zone type have region g
+	local set="$1" layout="$2" name zone type have region g dur
 	local -A group=()
 	local -a order=() names=()
 	have="$(existing)"
@@ -39,12 +41,13 @@ create() {
 			continue
 		fi
 		zone="$(zone_for "$name" "$layout")" || { gcp_log "create: no zone for $name in $layout"; return 1; }
-		g="$zone $(vm_field "$name" 3)"
+		dur="$(gcp_max_run "$name" "$set" "$layout")"
+		g="$zone $(vm_field "$name" 3) $dur"
 		[[ -n ${group[$g]+x} ]] || order+=("$g")
 		group[$g]+="$name "
 	done
 	for g in "${order[@]}"; do
-		read -r zone type <<<"$g"
+		read -r zone type dur <<<"$g"
 		read -r -a names <<<"${group[$g]}"
 		region="${zone%-*}"
 		: "${GCP_DRIVER_IP:?GCP_DRIVER_IP unset (run-paper.sh sets it)}" "${GCP_LABPC_SHA256:?GCP_LABPC_SHA256 unset}"
@@ -52,12 +55,16 @@ create() {
 			--subnet="$GCP_NET-$region" --no-address \
 			--image-family="$GCP_IMAGE_FAMILY" --image-project="$GCP_IMAGE_PROJECT" \
 			--boot-disk-size="${GCP_DISK_GB}GB" --boot-disk-type="$GCP_DISK_TYPE" \
-			--max-run-duration="$GCP_MAX_RUN" --instance-termination-action=DELETE \
+			--max-run-duration="$dur" --instance-termination-action=DELETE \
 			--no-service-account --no-scopes --labels=pp-lab=measured \
 			--metadata=lab-driver-ip="$GCP_DRIVER_IP",lab-sha256="$GCP_LABPC_SHA256",lab-user="$GCP_LAB_USER" \
 			--metadata-from-file=startup-script="$GCP_DIR/startup.sh" ||
 			{ gcp_log "create: ${names[*]} failed"; return 1; }
-		for name in "${names[@]}"; do event create "$name" "$(vcpus_of "$type")"; done
+		for name in "${names[@]}"; do
+			event create "$name" "$(vcpus_of "$type")"
+			printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$name" "$set" "${dur%h}" >>"$LAB/gcp-vm-backstops.tsv"
+		done
+		gcp_log "create: ${names[*]} with --max-run-duration=$dur (set $set, layout $layout)"
 	done
 }
 
@@ -104,7 +111,8 @@ delete() {
 		[[ -n $name ]] || continue
 		for w in "${want[@]}"; do
 			if [[ $w == "$name" ]]; then
-				gc compute instances delete "$name" --zone="$zone" --quiet || { gcp_log "delete: $name failed"; return 1; }
+				# </dev/null: this loop reads the instance list on stdin
+				gc compute instances delete "$name" --zone="$zone" --quiet </dev/null || { gcp_log "delete: $name failed"; return 1; }
 				event delete "$name" 0
 				names+=("$name")
 			fi

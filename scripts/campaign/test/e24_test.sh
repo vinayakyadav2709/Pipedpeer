@@ -144,7 +144,7 @@ else:
 PY
 }
 
-E24_HEADER='set,n_peers,profile,workload,system,repeat,wall_s,result_ok,run_id,gate_choice,remote_items,local_items,join_s,emulated,git_commit'
+E24_HEADER='set,n_peers,profile,workload,system,repeat,wall_s,result_ok,run_id,gate_choice,remote_items,local_items,join_s,emulated,git_commit,pp_version'
 
 # ---- Case 1: dry run of the block
 d="$(newdir)"
@@ -361,6 +361,20 @@ c2="$(
 [[ "$c2" == 34 ]] || pnote "probe unreadable: got [$c2], want hosts.tsv 16 x 2 + 2 = 34"
 grep -q 'WEAK counts hosts.tsv nproc 16' "$d/campaign.log" || pnote "fallback to hosts.tsv not logged"
 verdict "WEAK sizing: usable-CPU probe per peer first; hosts.tsv nproc only when the probe fails, logged"
+
+# ---- Case 11: a row names the binary that ran (pp_version from the run record)
+d="$(newdir)"
+export LAB_RESULTS="$d"
+printf '{"run_id":"V1","workload":"NOOP","system":"pipedpeer-force","n":3,"wall_s":2.0,"result_ok":true,"exit_code":0,"git_commit":"abc","pipedpeer_version":"dev-0cab59d","receipt":{"remote_items":3,"local_items":1}}\n' >"$d/runs.jsonl"
+(
+  # shellcheck source=/dev/null
+  source "$CAMP/e24.sh"
+  e24_row scale 2 lan zone 0 NOOP pipedpeer-force 1 V1
+) >"$d/out" 2>&1 || pnote "e24_row exit $?: $(cat "$d/out")"
+csv="$d/analysis-input/e24.csv"
+[[ "$(csv_col "$csv" V1 pp_version)" == dev-0cab59d ]] || pnote "pp_version [$(csv_col "$csv" V1 pp_version)]"
+[[ "$(head -1 "$csv")" == "$E24_HEADER" ]] || pnote "header [$(head -1 "$csv")]"
+verdict "e24_row: pp_version from the record's pipedpeer_version (the binary that ran)"
 
 echo "TOTAL: pass=$pass failed=$failed"
 exit "$failed"

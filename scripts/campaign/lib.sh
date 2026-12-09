@@ -237,8 +237,17 @@ _cluster_ray_mem_flag() {
 # --- transport ------------------------------------------------------------
 
 # lab_ssh <pc> <cmd...>: ssh -F $LAB/ssh_config <pc> -- <cmd>, retried up to
-# three attempts 5 s apart on exit 255 only.
+# three attempts 5 s apart on exit 255 only. stdin is /dev/null: ssh forwards
+# its stdin, and inside a `while read` loop that is the loop's own list, so a
+# remote command would swallow the PCs after the first. lab_ssh_stdin hands
+# the caller's stdin over instead (one attempt sees it).
 lab_ssh() {
+	_lab_ssh "$@" </dev/null
+}
+lab_ssh_stdin() {
+	_lab_ssh "$@"
+}
+_lab_ssh() {
 	local pc="${1:?usage: lab_ssh <pc> <cmd...>}"
 	shift
 	local attempt rc=0

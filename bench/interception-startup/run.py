@@ -220,8 +220,14 @@ def summarise(samples, seed):
 
 def measure(args):
     ref = None if args.worktree else args.ref
-    commit = git("rev-parse", "--short", ref or "HEAD")
-    dirty = bool(git("status", "--porcelain", "--", SHIM_REL)) if ref is None else False
+    if os.environ.get("PP_BENCH_COMMIT"):
+        # a tree staged without its git dir (scripts/campaign/overhead.sh on
+        # the GCP submitter) names its commit and shim state in the environment
+        commit = os.environ["PP_BENCH_COMMIT"]
+        dirty = os.environ.get("PP_BENCH_SHIM_DIRTY") == "1" if ref is None else False
+    else:
+        commit = git("rev-parse", "--short", ref or "HEAD")
+        dirty = bool(git("status", "--porcelain", "--", SHIM_REL)) if ref is None else False
     eager_libs = available(EAGER_LIBS)
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="interception-", dir=cache_root()))
     try:

@@ -26,6 +26,7 @@
 # 16 Ctrl-C during a busy run -> the hog is stopped, shape cleared
 # 17 --estimate over the feat budget -> E23-FEAT-CUT 1, 2, 3 in that order; never the unsteady profile
 # 18 e23_row on a CSV written before the load column -> header extended, old rows kept, new row load=busy
+# 20 e23_row -> pp_version = the run record's pipedpeer_version (the binary that ran); empty without one
 set -euo pipefail
 
 REPO="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
@@ -203,7 +204,7 @@ awk '/shape apply fibre/ {f++; start=1} start && / (run|python) / {if (f < 2) ba
 verdict "profile change: shape apply on every PC first, SHAPE logged per PC"
 
 csv="$d/analysis-input/e23.csv"
-head -1 "$csv" | grep -qx 'set,profile,layout,workload,system,repeat,wall_s,result_ok,run_id,gate_choice,remote_items,local_items,plan_pred_s,plan_alone_s,emulated,git_commit,load' || pnote "header: $(head -1 "$csv" 2>/dev/null)"
+head -1 "$csv" | grep -qx 'set,profile,layout,workload,system,repeat,wall_s,result_ok,run_id,gate_choice,remote_items,local_items,plan_pred_s,plan_alone_s,emulated,git_commit,load,pp_version' || pnote "header: $(head -1 "$csv" 2>/dev/null)"
 id="E23-zone-uneven-fibre-GT5_2-pipedpeer-n2-r1"
 [[ "$(csv_col "$csv" "$id" gate_choice)" == distributed ]] || pnote "gate_choice [$(csv_col "$csv" "$id" gate_choice)]"
 [[ "$(csv_col "$csv" "$id" remote_items)" == 12 ]] || pnote "remote_items [$(csv_col "$csv" "$id" remote_items)]"
@@ -550,7 +551,7 @@ printf '{"run_id":"NB","wall_s":1.5,"result_ok":true,"exit_code":0,"git_commit":
   source "$CAMP/e23.sh"
   e23_row uneven lan zone 0 A821 pipedpeer 1 NB busy
 ) >"$d/out" 2>&1 || pnote "e23_row exit $?: $(cat "$d/out")"
-[[ "$(head -1 "$d/analysis-input/e23.csv")" == *,load ]] || pnote "header [$(head -1 "$d/analysis-input/e23.csv")]"
+[[ "$(head -1 "$d/analysis-input/e23.csv")" == *,git_commit,load,pp_version ]] || pnote "header [$(head -1 "$d/analysis-input/e23.csv")]"
 [[ "$(csv_col "$d/analysis-input/e23.csv" OLD wall_s)" == 2.0 ]] || pnote "old row lost"
 [[ "$(csv_col "$d/analysis-input/e23.csv" NB load)" == busy ]] || pnote "new row load [$(csv_col "$d/analysis-input/e23.csv" NB load)]"
 verdict "e23_row on a pre-load CSV: header extended, old rows kept, load written"
@@ -589,6 +590,23 @@ gp2="$(sed -n 's/^E23-POINTS gate=\([0-9]*\).*/\1/p' <<<"$low")"
 ((gp2 >= 72)) || pnote "unreachable cap cut the gate points to $gp2"
 grep -q "^E23-BLOCK zone uneven unsteady " <<<"$low" || pnote "unreachable cap cut the unsteady profile"
 verdict "campaign budget: every set block over -> total within the cap after the fixed cuts; uneven, unsteady, first-run on lan and 72 gate points kept; an unreachable cap says OVER-BUDGET and keeps them"
+
+# ---- Case 20: a row names the binary that ran (pp_version from the run record)
+d="$(newdir)"
+export LAB_RESULTS="$d"
+printf '{"run_id":"V1","wall_s":3.5,"result_ok":true,"exit_code":0,"git_commit":"abc1234","pipedpeer_version":"dev-0cab59d","receipt":{"remote_items":0,"local_items":40}}\n' >"$d/runs.jsonl"
+printf '{"run_id":"V2","wall_s":3.0,"result_ok":true,"exit_code":0,"git_commit":"abc1234","receipt":{"remote_items":0,"local_items":40}}\n' >>"$d/runs.jsonl"
+(
+  # shellcheck source=/dev/null
+  source "$CAMP/e23.sh"
+  e23_row uneven lan zone 0 GT5_2 pipedpeer 1 V1
+  e23_row uneven lan zone 0 GT5_2 plain 1 V2
+) >"$d/out" 2>&1 || pnote "e23_row exit $?: $(cat "$d/out")"
+csv="$d/analysis-input/e23.csv"
+[[ "$(csv_col "$csv" V1 pp_version)" == dev-0cab59d ]] || pnote "V1 pp_version [$(csv_col "$csv" V1 pp_version)]"
+[[ "$(csv_col "$csv" V2 pp_version)" == "" ]] || pnote "V2 without a version: [$(csv_col "$csv" V2 pp_version)], want empty"
+[[ "$(csv_col "$csv" V1 git_commit)" == abc1234 ]] || pnote "git_commit [$(csv_col "$csv" V1 git_commit)]"
+verdict "e23_row: pp_version from the record's pipedpeer_version (the binary that ran), empty when the record has none"
 
 echo "TOTAL: pass=$pass failed=$failed"
 exit "$failed"

@@ -16,7 +16,7 @@ trap '[[ ${LAB_TEST_KEEP:-0} == 1 ]] || rm -rf "$ROOT"' EXIT
 pass=0 fail=0
 ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$1"; }
 bad() { fail=$((fail + 1)); printf 'FAIL %s -- %s\n' "$1" "$2"; }
-ORIG_PATH="$PATH"
+ORIG_PATH="$PATH" ORIG_HOME="$HOME"
 
 # newcase: fresh dirs, fake gcloud and tc first on PATH, empty project.
 newcase() {
@@ -118,7 +118,7 @@ bash "$GCP/vms.sh" create uneven zone >/dev/null 2>&1
 second=$(($(ncalls 'compute instances create') - c0))
 if [[ $first == 5 && $second == 0 ]]; then ok "vms.sh create twice: second call creates nothing"
 else bad "vms.sh create twice" "first=$first second=$second"; fi
-if grep -q -- '--max-run-duration=24h' "$FAKE/calls" && grep -q -- '--instance-termination-action=DELETE' "$FAKE/calls"; then
+if grep -qE -- '--max-run-duration=[0-9]+h' "$FAKE/calls" && grep -q -- '--instance-termination-action=DELETE' "$FAKE/calls"; then
 	ok "vms.sh create sets the run-duration backstop"
 else bad "vms.sh create backstop" "$(grep create "$FAKE/calls" | head -1)"; fi
 
@@ -258,11 +258,14 @@ stubcamp() {
 LAB="${LAB_RESULTS}"
 lab_log() { printf '%s\n' "$*" >>"$LAB/campaign.log"; }
 lab_ssh_config_write() { echo "lib ssh_config" >>"$T/steps.log"; }
-lab_ssh() { echo "lib ssh $*" >>"$T/steps.log"; }
+lab_ssh() {
+	echo "lib ssh $*" >>"$T/steps.log"
+	if [[ -f $T/fail-shape && "$*" == *"shape.sh apply"* ]]; then echo "shape.sh: unknown argument --bogus" >&2; return 1; fi
+}
 lab_rsync() { echo "lib rsync $*" >>"$T/steps.log"; }
 lab_fanout() { echo "lib fanout $1 $3" >>"$T/steps.log"; }
 EOF
-	for s in install pins venv calibrate network e5 e23 e24 cluster inventory clocks serve collect stage preflight; do
+	for s in install pins venv calibrate network e5 e23 e24 cluster inventory clocks serve collect stage preflight overhead; do
 		cat >"$S/$s.sh" <<EOF
 #!/usr/bin/env bash
 echo "$s \$*" >>"\$T/steps.log"
@@ -284,9 +287,9 @@ EOF
 GCP_SCALE_NS="" GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out1" 2>&1; rc1=$?
 c1="$(ncalls "instances create pp-pc01")"
 GCP_SCALE_NS="" GCP_LAYOUTS=zone bash "$GCP/run-paper.sh" _inner run >"$T/out2" 2>&1; rc2=$?
-if [[ -f $T/killed && $rc1 != 0 && $rc2 == 0 && $(nsteps '^e23') == 3 && $(ncalls "instances create pp-pc01") == "$c1" && $(nsteps '^install') == 2 && $(nsteps '^calibrate') == 1 ]]; then
+if [[ -f $T/killed && $rc1 != 0 && $rc2 == 0 && $(nsteps '^e23 $') == 3 && $(ncalls "instances create pp-pc01") == "$c1" && $(nsteps '^install') == 2 && $(nsteps '^calibrate') == 1 ]]; then
 	ok "run killed mid-way and restarted: resumes; finished steps not repeated"
-else bad "run resume" "rc1=$rc1 rc2=$rc2 e23=$(nsteps '^e23') install=$(nsteps '^install') cal=$(nsteps '^calibrate') out2=$(tail -3 "$T/out2")"; fi
+else bad "run resume" "rc1=$rc1 rc2=$rc2 e23=$(nsteps '^e23 $') install=$(nsteps '^install') cal=$(nsteps '^calibrate') out2=$(tail -3 "$T/out2")"; fi
 if [[ $(grep -c . "$LAB_RESULTS/sets.tsv") == 2 && $(head -1 "$LAB_RESULTS/sets.tsv") == $'set\tpcs\tlayout' && -s "$LAB_RESULTS/profiles.tsv" ]]; then ok "run writes sets.tsv (header + current set) and profiles.tsv"
 else bad "sets.tsv" "$(cat "$LAB_RESULTS/sets.tsv")"; fi
 if [[ $(ncalls 'instances create pp-pc00') -ge 1 && -z "$(awk -F'\t' '$1 ~ /^pp-pc/' "$FAKE/instances")" ]] && ! grep -q 'delete.*pp-driver' "$FAKE/calls"; then ok "run end: measured VMs deleted, driver kept"
@@ -307,9 +310,9 @@ else bad "3 errors stop" "rc=$rc e23=$(nsteps '^e23') blockers=$(cat "$LAB_RESUL
 newcase; stubcamp
 GCP_SCALE_NS="4 8" GCP_LAYOUTS=zone GCP_SETS=even bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
 grow="$(grep 'instances create' "$FAKE/calls" | grep -c 'pp-pc14 pp-pc15 pp-pc16 pp-pc17')"
-if [[ $rc == 0 && $(nsteps '^e24') == 2 && $grow == 1 && $(ncalls 'create pp-pc10') == 1 && "$(tail -1 "$LAB_RESULTS/sets.tsv")" == $'scale\tpc00,pc10,pc11,pc12,pc13,pc14,pc15,pc16,pc17\tzone' ]]; then
+if [[ $rc == 0 && $(nsteps '^e24 $') == 2 && $grow == 1 && $(ncalls 'create pp-pc10') == 1 && "$(tail -1 "$LAB_RESULTS/sets.tsv")" == $'scale\tpc00,pc10,pc11,pc12,pc13,pc14,pc15,pc16,pc17\tzone' ]]; then
 	ok "run E24 after E23: N=4 then N=8 grown in place (only pc14-17 created), sets.tsv set scale"
-else bad "E24 scale block" "rc=$rc e24=$(nsteps '^e24') grow=$grow out=$(tail -3 "$T/out")"; fi
+else bad "E24 scale block" "rc=$rc e24=$(nsteps '^e24 $') grow=$grow out=$(tail -3 "$T/out")"; fi
 
 # --- Ray watchdog -------------------------------------------------------------
 newcase; stubcamp
@@ -386,6 +389,160 @@ st_line="$(grep -n '^stage' "$T/steps.log" | head -1 | cut -d: -f1)" cal_line="$
 if [[ $rc == 0 && -n $st_line && -n $cal_line && $st_line -lt $cal_line ]] && grep -q 'NOTE run.zone.uneven PREFLIGHT pc04 FAIL' "$LAB_RESULTS/BLOCKERS.md" && [[ -f $LAB_RESULTS/preflight-run.zone.uneven.txt ]]; then
 	ok "run stages the workload files before calibrate; a preflight FAIL is a NOTE and the run goes on"
 else bad "stage/preflight" "rc=$rc stage=$st_line cal=$cal_line blockers=$(tail -2 "$LAB_RESULTS/BLOCKERS.md" 2>/dev/null)"; fi
+
+
+# --- FIX-4: build version, fetch twice, shape errors, the long run's plan and
+# backstops, the overhead measurements -------------------------------------
+
+# build-version.sh: the commit the Makefile stamps into the binary
+newcase
+vr="$T/vr"
+mkdir -p "$vr/src"
+echo 'package main' >"$vr/src/a.go"
+git -C "$vr" init -q && git -C "$vr" add -A && git -C "$vr" -c user.name=t -c user.email=t@example.invalid commit -qm one
+sha="$(git -C "$vr" rev-parse --short=7 HEAD)"
+v1="$(bash "$REPO/scripts/build-version.sh" "$vr" 2>&1)"
+echo '// edit' >>"$vr/src/a.go"
+v2="$(bash "$REPO/scripts/build-version.sh" "$vr" 2>&1)"
+mkdir -p "$T/nogit"
+v3="$(GIT_CEILING_DIRECTORIES="$T" bash "$REPO/scripts/build-version.sh" "$T/nogit" 2>/dev/null)"
+if [[ $v1 == "dev-$sha" && $v2 == "dev-$sha-dirty" && $v3 == dev ]]; then ok "build-version.sh: dev-<commit> clean, -dirty after a src edit, dev outside git"
+else bad "build-version" "clean=[$v1] want dev-$sha; dirty=[$v2]; nogit=[$v3]"; fi
+mk="$(make --no-print-directory -n -C "$REPO" build 2>/dev/null | grep 'go build' || true)"
+if [[ $mk == *"-X main.version=dev-"* ]]; then ok "make build stamps main.version with the checkout's commit"
+else bad "make build version" "recipe: $mk"; fi
+
+# shape.sh: a bad argument says which and exits non-zero, no qdisc touched
+newcase
+bash "$GCP/shape.sh" apply cable --iface eth9 --bogus >"$T/out" 2>&1; rc=$?
+if [[ $rc != 0 ]] && grep -q 'unknown argument --bogus' "$T/out" && [[ ! -s $FAKE/tc-eth9 ]]; then ok "shape.sh apply with an unknown flag: exit $rc, names it, no qdisc"
+else bad "shape bad flag" "rc=$rc out=$(head -2 "$T/out") tc=$(cat "$FAKE/tc-eth9" 2>/dev/null)"; fi
+bash "$GCP/shape.sh" apply cable --iface eth9 --delay-ms >"$T/out" 2>&1; rc=$?
+if [[ $rc != 0 ]] && grep -q -- '--delay-ms needs a value' "$T/out" && [[ ! -s $FAKE/tc-eth9 ]]; then ok "shape.sh apply --delay-ms without a value: exit $rc, says so, no qdisc"
+else bad "shape missing value" "rc=$rc out=$(head -2 "$T/out")"; fi
+
+# the network step: a shape apply that fails on the PCs fails the step (it
+# used to be swallowed and the baseline measured an unshaped link)
+newcase; stubcamp
+touch "$T/fail-shape"
+GCP_SCALE_NS="" GCP_LAYOUTS=zone GCP_SETS=uneven bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
+if [[ $rc == 3 ]] && grep -q 'shape apply' "$LAB_RESULTS/BLOCKERS.md" && [[ $(nsteps '^e23 $') == 0 ]]; then ok "network baseline: a failing shape apply fails the step (3 tries, stop), no E23 on an unshaped link"
+else bad "network shape failure" "rc=$rc e23=$(nsteps '^e23 $') blockers=$(tail -2 "$LAB_RESULTS/BLOCKERS.md" 2>/dev/null)"; fi
+
+# fetch twice (local backend): both tarballs carry the bundle; a failing
+# collect.sh still packs the results, without it, and says so
+newcase; stubcamp
+unset RP_ON_DRIVER
+export HOME="$T/home"
+mkdir -p "$HOME"
+fakert
+cat >"$T/hook-collect" <<'EOF'
+to=""
+while (($#)); do case "$1" in --to) to="$2"; shift 2 ;; *) shift ;; esac; done
+to="${to:-$HOME/Documents/pipedpeer/lab-bundle}"
+if [[ -d $to && -n "$(ls -A "$to")" ]]; then echo "Error: target directory '$to' exists and is not empty" >&2; exit 1; fi
+[[ -f $T/collect-fails ]] && { echo "ANALYSIS-FAILED: stub" >&2; exit 1; }
+mkdir -p "$to"; echo manifest >"$to/MANIFEST.sha256"
+EOF
+echo '{"run_id":"r1"}' >"$LAB_RESULTS/runs.jsonl"
+export RP_LOCAL_RT=fakert RP_LOCAL_LAB_RESULTS="$LAB_RESULTS"
+RUN_PAPER_BACKEND=local bash "$GCP/run-paper.sh" fetch >"$T/out1" 2>&1; rc1=$?
+sleep 1
+RUN_PAPER_BACKEND=local bash "$GCP/run-paper.sh" fetch >"$T/out2" 2>&1; rc2=$?
+p1="$(sed -n 's/^PACKED //p' "$T/out1")" p2="$(sed -n 's/^PACKED //p' "$T/out2")"
+b1="$(tar tzf "$p1" 2>/dev/null | grep -c '^lab-bundle/MANIFEST.sha256$')" b2="$(tar tzf "$p2" 2>/dev/null | grep -c '^lab-bundle/MANIFEST.sha256$')"
+if [[ $rc1 == 0 && $rc2 == 0 && -n $p1 && -n $p2 && $p1 != "$p2" && $b1 == 1 && $b2 == 1 ]] && ! grep -q 'collect.sh failed' "$LAB_RESULTS/BLOCKERS.md" 2>/dev/null; then
+	ok "fetch twice: two tarballs, each with the lab bundle (collect.sh gets a fresh folder each time)"
+else bad "fetch twice" "rc=$rc1/$rc2 p1=$p1 p2=$p2 bundle=$b1/$b2 blockers=$(cat "$LAB_RESULTS/BLOCKERS.md" 2>/dev/null)"; fi
+touch "$T/collect-fails"
+RUN_PAPER_BACKEND=local bash "$GCP/run-paper.sh" fetch >"$T/out3" 2>&1; rc3=$?
+p3="$(sed -n 's/^PACKED //p' "$T/out3")"
+if [[ $rc3 == 0 && -n $p3 ]] && tar tzf "$p3" | grep -q 'runs.jsonl' && ! tar tzf "$p3" | grep -q '^lab-bundle/' && grep -q 'collect.sh failed' "$LAB_RESULTS/BLOCKERS.md"; then
+	ok "fetch with a failing collect.sh: results packed without the bundle, BLOCKERS says so"
+else bad "fetch collect fails" "rc=$rc3 p3=$p3 blockers=$(cat "$LAB_RESULTS/BLOCKERS.md" 2>/dev/null)"; fi
+unset RP_LOCAL_RT RP_LOCAL_LAB_RESULTS
+export HOME="$ORIG_HOME"
+
+# the plan: the up-front estimate names every part of the run with its hours
+# and cost; config's backstops fit it with 50 % margin; the cost stop stays
+newcase
+out="$(bash "$GCP/run-paper.sh" estimate 2>&1)"; rc=$?
+tl="$(grep '^PLAN-TOTAL ' <<<"$out")"
+kv() { sed -n "s/.* $1=\([0-9.]*\).*/\1/p" <<<"$tl"; }
+tot="$(kv hours)"
+if [[ $rc == 0 && ! -s $FAKE/calls ]] && awk -v t="$tot" 'BEGIN { exit !(t + 0 >= 40) }' &&
+	[[ -n $(kv e5) && -n $(kv e23) && -n $(kv ablation) && -n $(kv e24) && -n $(kv usd) ]] &&
+	awk -v i="$(kv inr)" 'BEGIN { exit !(i + 0 > 0 && i + 0 < 18000) }'; then
+	ok "run-paper.sh estimate: PLAN-TOTAL $tot h with E5, E23 (ablation), E24, USD and INR under the cost stop; no gcloud"
+else bad "estimate" "rc=$rc calls=$(cat "$FAKE/calls") total=[$tl]"; fi
+cfg="$(bash -c 'source "$1/config.sh"; printf "%s %s %s\n" "$GCP_DRIVER_MAX_RUN" "$GCP_COST_STOP_INR" "$GCP_E23_BUDGET_H"' _ "$GCP")"
+read -r drun cstop ecap <<<"$cfg"
+if [[ $cstop == 18000 ]] && awk -v d="${drun%h}" -v t="$tot" -v c="$ecap" -v e="$(kv e23)" 'BEGIN { exit !(d >= 72 && d >= 1.5 * t && c >= e) }'; then
+	ok "config: driver backstop $drun >= 72 h and >= 1.5 x the plan; E23 cap $ecap h >= the plan's E23; cost stop 18000 INR"
+else bad "config backstops" "driver=$drun stop=$cstop e23cap=$ecap plan=$tot e23=$(kv e23)"; fi
+blk="$(sed -n 's/^PLAN-BLOCK zone uneven hours=\([0-9.]*\).*/\1/p' <<<"$out")"
+bash "$GCP/vms.sh" create uneven zone >/dev/null 2>&1
+d00="$(grep 'instances create pp-pc00 ' "$FAKE/calls" | sed -n 's/.*--max-run-duration=\([0-9]*\)h.*/\1/p')"
+d01="$(grep 'instances create .*pp-pc01' "$FAKE/calls" | sed -n 's/.*--max-run-duration=\([0-9]*\)h.*/\1/p')"
+if [[ -n $d00 && -n $d01 && -n $blk ]] && awk -v a="$d00" -v b="$d01" -v t="$tot" -v k="$blk" 'BEGIN { exit !(a >= 1.5 * t && b >= 1.5 * k && b < a) }'; then
+	ok "vms.sh create: pc00 lives the whole run ($d00 h >= 1.5 x $tot h), a set's peers their block + 50 % ($d01 h >= 1.5 x $blk h)"
+else bad "vm backstops" "pc00=$d00 pc01=$d01 plan=$tot block=$blk calls=$(grep 'instances create' "$FAKE/calls" | cut -c1-200)"; fi
+
+# run: e23 gets the run's cap; status shows the plan and an ETA in hours
+newcase; stubcamp
+printf 'echo "E23_BUDGET_H=${E23_BUDGET_H:-unset}" >>"$T/steps.log"\n' >"$T/hook-e23"
+GCP_SCALE_NS="" GCP_LAYOUTS=zone GCP_SETS=uneven bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
+echo "$(($(date +%s) - 7200))" >"$T/state/started"
+# status asks systemd --user about the run's unit: a stand-in answers here
+printf '#!/usr/bin/env bash
+echo "systemctl $*" >>"$T/steps.log"; echo inactive
+' >"$T/bin/systemctl"
+chmod +x "$T/bin/systemctl"
+st="$(bash "$GCP/run-paper.sh" status 2>&1)"
+eta="$(sed -n 's/^RUNS .* ETA=\([0-9.]*\) h.*/\1/p' <<<"$st")"
+if [[ $rc == 0 && $(nsteps '^E23_BUDGET_H=32$') -ge 1 ]] && grep -q '^PLAN total=' <<<"$st" && [[ -n $eta ]]; then
+	ok "run: e23 runs under the run's cap (E23_BUDGET_H=32); status prints the plan and an ETA in hours ($eta h)"
+else bad "cap/status" "rc=$rc cap=$(grep '^E23_BUDGET_H' "$T/steps.log") status=$st"; fi
+
+# after calibrate the driver's own estimate replaces config's plan; a set
+# block whose E23 points were all cut is skipped (no VMs), the others run
+est_hook() {
+	cat >"$T/hook-e23" <<'EOF'
+if [[ ${1:-} == --estimate ]]; then
+	echo "E23-ABLATION floor 0.25x and 4x on uneven x lan: +0.8 h of the estimate"
+	echo "E23-BLOCK zone uneven lan points=18 runs=600 hours=8.40 reps=x"
+	[[ -f $T/even-planned ]] && echo "E23-BLOCK zone even lan points=18 runs=500 hours=7.00 reps=x (another block)"
+	echo "E23-FEAT-ESTIMATE runs=215 hours=1.68 after cuts"
+	echo "E23-TOTAL-ESTIMATE hours=8.4 (base 6.7 + feat 1.68)"
+fi
+EOF
+}
+newcase; stubcamp; est_hook
+GCP_SCALE_NS="" GCP_LAYOUTS=zone GCP_SETS="uneven even" bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
+if [[ $rc == 0 && $(ncalls 'create pp-pc05') == 0 && $(nsteps '^e23 $') == 1 ]] && grep -q 'NOTE .*zone even.*skipped' "$LAB_RESULTS/BLOCKERS.md" && grep -q 'driver estimate' "$T/state/plan.txt"; then
+	ok "driver estimate: a block with no E23 point left is skipped (no VMs, NOTE); the plan is the driver's"
+else bad "skip empty block" "rc=$rc pc05=$(ncalls 'create pp-pc05') e23=$(nsteps '^e23 $') plan=$(head -3 "$T/state/plan.txt" 2>/dev/null) blockers=$(cat "$LAB_RESULTS/BLOCKERS.md" 2>/dev/null)"; fi
+newcase; stubcamp; est_hook
+touch "$T/even-planned"
+GCP_SCALE_NS="" GCP_LAYOUTS=zone GCP_SETS="uneven even" bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
+if [[ $rc == 0 && $(ncalls 'create pp-pc05') == 1 && $(nsteps '^e23 $') == 2 ]]; then ok "driver estimate with points in every block: every block runs"
+else bad "no skip" "rc=$rc pc05=$(ncalls 'create pp-pc05') e23=$(nsteps '^e23 $')"; fi
+
+# the overhead measurements: once, in the first block, after E5 and before
+# the first E23 (pc00 otherwise idle); 40 interception runs; smoke a short
+# version; a failure is a NOTE and the run goes on
+newcase; stubcamp
+GCP_SCALE_NS="" GCP_LAYOUTS="zone regions" GCP_SETS="uneven even" bash "$GCP/run-paper.sh" _inner run >"$T/out" 2>&1; rc=$?
+ov="$(grep -n '^overhead' "$T/steps.log" | head -1 | cut -d: -f1)" e5l="$(grep -n '^e5' "$T/steps.log" | head -1 | cut -d: -f1)" e23l="$(grep -n '^e23 $' "$T/steps.log" | head -1 | cut -d: -f1)"
+if [[ $rc == 0 && $(nsteps '^overhead') == 1 && -n $ov && -n $e5l && -n $e23l && $e5l -lt $ov && $ov -lt $e23l ]] && grep -q '^overhead .*--repeat 40' "$T/steps.log"; then
+	ok "run: overhead.sh once, after E5 and before the first E23, --repeat 40"
+else bad "overhead in run" "rc=$rc n=$(nsteps '^overhead') lines e5=$e5l ov=$ov e23=$e23l args=$(grep '^overhead' "$T/steps.log")"; fi
+newcase; stubcamp
+printf 'exit 1\n' >"$T/hook-overhead"
+bash "$GCP/run-paper.sh" _inner smoke >"$T/out" 2>&1; rc=$?
+if [[ $rc == 0 && $(nsteps '^overhead .*--repeat 3') == 1 && $(nsteps '^e23 --workloads') == 1 ]] && grep -q 'NOTE .*overhead' "$LAB_RESULTS/BLOCKERS.md"; then
+	ok "smoke: a short overhead run (--repeat 3); its failure is a NOTE, E23 still runs"
+else bad "overhead smoke" "rc=$rc ov=$(grep '^overhead' "$T/steps.log") e23=$(nsteps '^e23 --workloads') blockers=$(cat "$LAB_RESULTS/BLOCKERS.md" 2>/dev/null)"; fi
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 ((fail == 0))

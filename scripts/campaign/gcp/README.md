@@ -27,8 +27,10 @@ All names, sizes and places are in `config.sh`.
   Shaped links are emulated in every layout and labelled so.
 - Ubuntu 24.04, 30 GB pd-balanced, on demand, no external addresses (Cloud
   NAT per region for downloads), ssh only through IAP. Every measured VM has
-  `--max-run-duration=24h --instance-termination-action=DELETE` (pc00 lives for
-  the whole run, about 16 h); the driver 48h.
+  `--max-run-duration=<hours>h --instance-termination-action=DELETE`: its
+  planned hours plus 50 % (pc00, which lives for the whole run, 64 h; a set's
+  peers their set block's, 17-26 h; the scale peers 11 h); the driver 96 h,
+  from `up` through smoke, run and fetch. `run-paper.sh estimate` prints them.
 
 ## Subcommands
 
@@ -37,13 +39,39 @@ All names, sizes and places are in `config.sh`.
 | `run-paper.sh quota` | read-only; `OK`/`LOW` per quota metric with the need and the fallback; exit 2 if any LOW | 1 min |
 | `run-paper.sh up` | APIs, VPC/subnets/firewall/NAT, driver service account, driver VM, checkout at `GCP_PIN_COMMIT`, driver tools, `serve.sh`; ends with `UP-OK` | 15-25 min |
 | `run-paper.sh smoke` | starts the smoke on the driver: pc00 + 2 peers in two regions, cable, GT50_10 x all arms x 1 repeat, E5 once, then deletes the 3 VMs | ~1 h |
-| `run-paper.sh run` | starts the full run on the driver: per layout and set, create VMs, wait for `LAB-PC` lines, install, venv, calibrate, network baseline per profile, E5 once per layout, E23, raw evidence, delete the set; then E24 at each scale N; resumable | <= 10 h E23 + <= 4 h E24 |
-| `run-paper.sh status` | one screen: phase, runs done/total, ETA, last error, Ray state and stalls, BLOCKERS, cost estimate | seconds |
-| `run-paper.sh fetch` | `collect.sh` and one tarball on the driver, copied to Cloud Shell; prints the `cloudshell download` line | 5-10 min |
+| `run-paper.sh estimate` | offline: the plan per set block and in total (E5, E23 with its ablation and extras, E24, setup), vCPU-hours, USD and INR, every backstop | seconds |
+| `run-paper.sh run` | prints the plan, then starts the full run on the driver: per layout and set, create VMs, wait for `LAB-PC` lines, install, venv, calibrate (then the driver's own estimate), network baseline per profile, E5 once per layout, the interception and run-overhead measurements once on pc00, E23, raw evidence, delete the set; then E24 at each scale N; resumable | about 42 h (see the plan below) |
+| `run-paper.sh status` | one screen: phase, the plan and its source, runs done/total, ETA in hours, last error, Ray state and stalls, BLOCKERS, cost estimate | seconds |
+| `run-paper.sh fetch` | `collect.sh` into a fresh folder and one tarball on the driver, copied to Cloud Shell; prints the `cloudshell download` line; can be repeated | 5-10 min |
 | `run-paper.sh down` | deletes every VM of ours, the driver, routers/NATs, firewall rules, subnets, VPC and the driver service account | 5-10 min |
 | `run-paper.sh nothing-left` | lists every resource; exit 0 and `NOTHING-LEFT` only when none of ours remain | 1 min |
 
-Wall times are estimates until the local rehearsal measures them.
+Wall times are estimates; the local rehearsal (docs/benchmarks/rehearsal-1b.md)
+checked that every step runs, not how long it takes.
+
+## The plan
+
+E23 runs under one cap over the whole run, `GCP_E23_BUDGET_H` (32 h). With the
+default layouts and sets that keeps the uneven set on every profile with the
+floor ablation and the extras (first-run arm, busy peer, unsteady profile) and
+the even set on cable; even x lan and even x fibre are cut, so the zone/even
+block has no E23 point and is skipped. `run-paper.sh estimate` with
+config.sh's numbers (e23.sh/e24.sh --estimate on the rehearsal's calibration
+fixture, 15 s per run):
+
+| Part | Hours |
+|---|---|
+| E23 (incl. ablation 0.8 h and extras 1.7 h) | 31.3 |
+| E24 (N = 4, 8, 16, 32) | 4.0 |
+| E5 (once per layout) | 1.0 |
+| Setup (7 set blocks: VMs, install, venv, network baseline, raw pull) | 5.3 |
+| Once (pins, calibrate, interception start-up, run overhead) | 0.8 |
+| **Total** | **42.3** |
+
+After calibrate the driver runs e23.sh and e24.sh --estimate with pc00's
+measured sizes and replaces the E23 and E24 parts; `status` shows which plan
+it uses and an ETA (plan minus elapsed). pc00's backstop is fixed when it is
+created; a driver plan that outgrows it is a NOTE in BLOCKERS.md.
 
 ## Quota and cost
 
@@ -53,10 +81,10 @@ regions) 72 (request 96); CPUs us-central1 2 (driver); SSD us-central1 1,020 GB
 (request 1,100); VM instances us-central1 35 (request 40). `quota` names a
 fallback for each LOW line, e.g. `GCP_SCALE_NS='4 8 16'` (scale up to 16 peers).
 
-Estimated cost: about 300 vCPU-hours of t2d (about 160 for E23, about 140 for
-E24) at USD 0.042 per vCPU-hour, plus the driver, disks, Cloud NAT and a little
-inter-region traffic: about USD 15-35, i.e. 1,500-3,000 INR. The run stops
-itself above an estimated 18,000 INR (`GCP_COST_STOP_INR`).
+Estimated cost: about 880 vCPU-hours of t2d at USD 0.042 per vCPU-hour plus
+the driver: about USD 40 (3,400 INR), a few USD more for disks, Cloud NAT and
+inter-region traffic. The run stops itself above an estimated 18,000 INR
+(`GCP_COST_STOP_INR`).
 
 ## Guard rails
 
@@ -92,7 +120,12 @@ Raw files are kept; CSVs are derived from them, never the only copy. The
   (iperf3 and ping from the submitter) and a raw all-pairs ping matrix
   (`raw/net-<layout>-<set>-<profile>/`);
 - the step timeline in UTC (`raw/timeline-utc.tsv`), the driver's journal,
-  `gcp-vm-events.tsv` (VM lifetimes) and `cost-estimate.txt`.
+  `gcp-vm-events.tsv` (VM lifetimes), `gcp-vm-backstops.tsv`, the plan
+  (`plan.txt`, `plan-driver.txt`) and `cost-estimate.txt`;
+- `raw/overhead/`: the interception start-up benchmark's JSON, Markdown, TeX
+  and log (bench/interception-startup/run.py, 40 runs per condition on pc00)
+  and the run-overhead records (`run-overhead.jsonl`, one JSON line per run:
+  plain, local-only, warm forced, auto, cold forced), from scripts/campaign/overhead.sh.
 
 ## Files
 

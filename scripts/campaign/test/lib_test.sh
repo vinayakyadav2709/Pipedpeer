@@ -594,6 +594,43 @@ t24() {
 	verdict "lab_usable_cpus on probe failure -> returns 1, logged, temp file cleaned up"
 }
 
+# --- Case 25: lab_ssh inside a while-read loop reaches every PC ----------
+# ssh forwards its stdin; in a loop that is the loop's list, so a remote
+# command that reads stdin (here cat) used to swallow the PCs after the first
+t25() {
+	local d rc=0 hf
+	d="$(newdir)"
+	(
+		case_setup "$d"
+		hf="$(lab_hosts 3)"
+		while IFS= read -r pc; do
+			lab_ssh "$pc" 'cat >/dev/null; echo hit >>"$HOME/hits"'
+		done <"$hf"
+		printf 'rc=%s\n' "$?"
+	) >"$d/log" 2>&1 || rc=$?
+	(($rc == 0)) || pnote "row exited $rc"
+	local pc
+	for pc in pc00 pc01 pc02; do
+		[[ "$(count "$d/$pc/hits" hit)" == 1 ]] || pnote "$pc reached $(count "$d/$pc/hits" hit) times, want 1"
+	done
+	verdict "lab_ssh in a while-read loop over 3 PCs -> each PC once (stdin closed)"
+}
+
+# --- Case 26: lab_ssh_stdin hands its stdin to the remote command ---------
+t26() {
+	local d rc=0
+	d="$(newdir)"
+	(
+		case_setup "$d"
+		printf 'tok-123' | lab_ssh_stdin pc00 'cat >"$HOME/tok"'
+		printf 'rc=%s\n' "$?"
+	) >"$d/log" 2>&1 || rc=$?
+	(($rc == 0)) || pnote "row exited $rc"
+	want_val "$d/log" rc 0 "lab_ssh_stdin"
+	[[ "$(cat "$d/pc00/tok" 2>/dev/null)" == tok-123 ]] || pnote "remote got [$(cat "$d/pc00/tok" 2>/dev/null)], want tok-123"
+	verdict "printf tok | lab_ssh_stdin pc00 'cat >tok' -> the remote reads tok"
+}
+
 t9
 t10
 t11
@@ -610,6 +647,8 @@ t21
 t22
 t23
 t24
+t25
+t26
 printf '\n'
 
 total=$((pass + failed))

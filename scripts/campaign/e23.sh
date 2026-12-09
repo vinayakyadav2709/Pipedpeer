@@ -87,7 +87,7 @@ E23_D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$E23_D/lib.sh"
 # shellcheck source=/dev/null
 . "$E23_D/run.sh"
-E23_COLS="set,profile,layout,workload,system,repeat,wall_s,result_ok,run_id,gate_choice,remote_items,local_items,plan_pred_s,plan_alone_s,emulated,git_commit,load"
+E23_COLS="set,profile,layout,workload,system,repeat,wall_s,result_ok,run_id,gate_choice,remote_items,local_items,plan_pred_s,plan_alone_s,emulated,git_commit,load,pp_version"
 E23_WORKLOADS="GT5_2,GT5_10,GT5_60,GT50_2,GT50_10,GT50_60,GT500_2,GT500_10,GT500_60,GP1M_10,GP20M_10,W2,W2S,W3,W3S,SVD_S,SVD_L,A821"
 
 e23_usage() {
@@ -494,7 +494,10 @@ if system.startswith("pipedpeer"):
                 gate[k] = repr(round(float(sum(vals)), 6))
 row = {"set": set_, "profile": profile, "layout": layout, "workload": w, "system": system,
        "repeat": rep, "wall_s": str(wall), "result_ok": str(ok), "run_id": run_id,
-       "emulated": os.environ["E23R_EMU"], "git_commit": rec.get("git_commit") or "", "load": load, **gate}
+       "emulated": os.environ["E23R_EMU"], "git_commit": rec.get("git_commit") or "", "load": load,
+       # the daemon version on the submit PC when the run started: the binary
+       # that ran (make build stamps dev-<commit>); git_commit is the checkout
+       "pp_version": rec.get("pipedpeer_version") or "", **gate}
 path = os.environ["E23R_CSV"]
 with open(path, newline="") as fh:
     rd = csv.DictReader(fh)
@@ -748,6 +751,25 @@ e23_point() {
 	done
 }
 
+# e23_binary_note: the binary on the submit PC against the checkout, said
+# once per call. make build stamps dev-<commit>[-dirty]; a row's git_commit is
+# the checkout's HEAD and its pp_version the daemon's version.
+e23_binary_note() {
+	local v="${PIPEDPEER_VERSION:-}" c="${PYRUN_GIT_COMMIT:-}" msg=""
+	if [[ -z $v ]]; then
+		msg="no daemon version from the submit PC: rows carry an empty pp_version"
+	elif [[ $v == dev ]]; then
+		msg="the binary is not stamped (version dev): rows cannot name the commit it was built from"
+	elif [[ $v =~ ^dev-([0-9a-f]{7}) && -n $c && ${BASH_REMATCH[1]} != "${c:0:7}" ]]; then
+		msg="the binary was built from ${BASH_REMATCH[1]}, the checkout is at $c: git_commit names the checkout, pp_version the binary"
+	elif [[ $v == *-dirty ]]; then
+		msg="the binary ($v) was built from uncommitted changes"
+	fi
+	[[ -n $msg ]] || return 0
+	lab_log "E23-NOTE $msg"
+	printf 'E23-NOTE %s\n' "$msg"
+}
+
 e23_main() {
 	local dry=0 est=0 line sys
 	E23_WL="$E23_WORKLOADS" E23_REPEATS="" E23_WARMUP=1 E23_REHEARSAL=""
@@ -798,6 +820,7 @@ e23_main() {
 	PYRUN_GIT_COMMIT="$(git -C "$REPO" rev-parse --short=7 HEAD 2>/dev/null || true)"
 	PIPEDPEER_VERSION="$(_get_version)"
 	export PYRUN_GIT_COMMIT PIPEDPEER_VERSION
+	e23_binary_note
 	trap e23_cleanup EXIT
 	trap 'exit 130' INT
 	trap 'exit 143' TERM

@@ -102,8 +102,9 @@ metrics_stop() {
 		mkdir -p "$LAB/hosts/$pc"
 		# runs/ exists only on pc00; --ignore-missing-args keeps a worker's pull
 		# (metrics/ alone) from ending in exit 23
+		# </dev/null: this loop reads the host list on stdin
 		if ! lab_rsync --ignore-missing-args "$pc:pipedpeer-lab/metrics" "$pc:pipedpeer-lab/runs" \
-			"$LAB/hosts/$pc/"; then
+			"$LAB/hosts/$pc/" </dev/null; then
 			lab_log "metrics stop: pull $pc failed; the other PCs continue"
 		fi
 	done < <(awk 'NF && $1 !~ /^#/ { print $1 }' "$hostsfile")
