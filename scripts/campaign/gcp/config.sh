@@ -6,7 +6,7 @@
 
 # The commit the driver checks out. The main session sets it before the
 # hand-over file ships; run-paper.sh up refuses to start while it is empty.
-GCP_PIN_COMMIT="${GCP_PIN_COMMIT:-6146253159cd5060d08fa20ba51a6a1b3e3ba891}"
+GCP_PIN_COMMIT="${GCP_PIN_COMMIT:-f5993cd58107801d25384b02dacee9f88fe80f6e}"
 GCP_REPO_URL="${GCP_REPO_URL:-https://github.com/vinayakyadav2709/Pipedpeer.git}"
 GCP_REPO_BRANCH="${GCP_REPO_BRANCH:-paper1}"
 
