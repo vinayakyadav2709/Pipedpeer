@@ -49,9 +49,10 @@ and are read by every call; `~/pp-gcp/notes.txt` keeps a short diary.
 | `run-paper.sh up` | job: APIs, VPC/subnets/firewall/NAT (each checked on its own), driver service account, driver VM, then on the driver a systemd unit that repairs dpkg, clones (a cut-off clone is replaced) and checks out `GCP_PIN_COMMIT`, installs the driver tools and starts `serve.sh`; ends with `UP-OK`; rerun resumes | 15-25 min |
 | `run-paper.sh wait up|fetch|down [s]` | follows a job for up to s seconds (80) | at most s |
 | `run-paper.sh smoke` | starts the smoke on the driver: pc00 + 2 peers in two regions, cable, GT50_10 x all arms x 1 repeat, E5 once, then deletes the 3 VMs; its results, calibration and state live in `results/lab-smoke`, never in the run's `results/lab` | ~1.5 h |
+| `run-paper.sh clear-smoke` | stops the smoke if its unit still runs and deletes every measured VM; refused once the run has started (`REFUSED`); ends with `CLEAR-SMOKE-OK` | 1-3 min |
 | `run-paper.sh estimate` | offline: the plan per set block and in total (E5, E23 with its ablation and extras, E24, setup), vCPU-hours, USD and INR, every backstop | seconds |
-| `run-paper.sh run` | prints the plan, then starts the full run on the driver: per layout and set, create VMs, wait for `LAB-PC` lines, install, venv, calibrate (then the driver's own estimate), network baseline per profile, E5 once per layout, the interception and run-overhead measurements once on pc00, E23, raw evidence, delete the set; then E24 at each scale N; resumable | about 42 h (see the plan below) |
-| `run-paper.sh status` | one screen: mode (run, else smoke), phase, the plan and its source, runs done/total, ETA in hours, last error, Ray state and stalls, BLOCKERS, cost estimate, the driver's and pc00's time left, WARNING lines (driver under 24 h, pc00 under 6 h, elapsed over 1.3 x the plan), the Cloud Shell jobs | seconds |
+| `run-paper.sh run` | prints the plan, then starts the full run on the driver: per layout and set, create VMs, wait for `LAB-PC` lines, install, venv, calibrate (then the driver's own estimate), network baseline per profile, E5 once per layout, the interception and run-overhead measurements once on pc00, E23, raw evidence, delete the set; then E24 at each scale N; resumable. Refused (exit 3) while the smoke's unit still runs (`SMOKE-STILL-RUNNING`) or, before the run's first start, while a measured VM is up that the run did not create (`LEFTOVER-VMS`, e.g. a smoke that died before its end); both print the `clear-smoke` command. A VM whose zone or labels (`pp_phase`, `pp_layout`, `pp_set`, `pp_region`, `pp_life`) are not what the set needs is deleted and created again (`VM-REPLACED`), never reused | about 42 h (see the plan below) |
+| `run-paper.sh status` | one screen: mode (run, else smoke), phase, the plan and its source, runs done/total, ETA in hours, last error, Ray state and stalls, BLOCKERS, cost estimate, the driver's and pc00's time left, WARNING lines (driver under 24 h, pc00 under 6 h, elapsed over 1.3 x the plan), `MEASURED-VMS` (the measured VMs still up, or `none`), the Cloud Shell jobs. The cost estimate counts every measured VM's life (smoke and run) with its disk/NAT extras and the driver since GCP started it | seconds |
 | `run-paper.sh fetch` | job: `collect.sh` into a fresh folder and one tarball of every result tree on the driver while the run goes on, copied to `~/pp-results`, size and sha256 checked against the driver's; older tarballs and bundles removed on both sides; prints the `cloudshell download` line with the full path | 5-10 min |
 | `run-paper.sh down` | job: deletes every VM of ours, the driver, routers/NATs, firewall rules, subnets, VPC and the driver service account | 5-10 min |
 | `run-paper.sh nothing-left` | lists every resource; exit 0 and `NOTHING-LEFT` only when none of ours remain; a `FOREIGN-COUNT` line and `NOTE` lines for free leftovers (the project ssh key, enabled APIs) | 1 min |
@@ -111,8 +112,12 @@ inter-region traffic. The run stops itself above an estimated 18,000 INR
   head's memory numbers to BLOCKERS.md, restarts Ray via `cluster.sh` and
   retries the point once; a second stall skips the Ray arm for that point.
   E23 opts in by wrapping its Ray runs with `$E23_RAY_GUARD guard <point> --`.
-- Create is idempotent (an existing VM of the same name is reused); delete
-  only ever touches names listed in `config.sh`.
+- Create is idempotent: an existing VM of the same name is reused when its
+  zone and labels are what create would give it (its backstop: the one this
+  result tree created it with), else deleted and created again; delete only
+  ever touches names listed in `config.sh`.
+- A Cloud Shell job counts as running only while its saved pid is alive and
+  that process's command line is still `run-paper.sh _job <name>`.
 
 ## What a run keeps
 

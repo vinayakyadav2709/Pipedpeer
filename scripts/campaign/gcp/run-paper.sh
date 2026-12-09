@@ -14,10 +14,15 @@
 #   smoke         pc00 + 2 peers in two regions, cable, GT50_10 x all arms x 1, E5
 #                 once; its results, calibration and state live in results/lab-smoke,
 #                 apart from the run's results/lab
+#   clear-smoke   stop the smoke if it still runs and delete every measured VM;
+#                 refused once the run has started
 #   run           every layout x set: create VMs, LAB-PC wait, install, venv,
 #                 calibrate, network baseline per profile, E5 once per layout, E23,
 #                 delete the set's VMs; then E24 scale: pc00 + N peers (N in
-#                 GCP_SCALE_NS, grown in place); resumable (a finished step is never redone)
+#                 GCP_SCALE_NS, grown in place); resumable (a finished step is never redone).
+#                 Refused (exit 3) while the smoke still runs (SMOKE-STILL-RUNNING) or,
+#                 before its first start, while a measured VM it did not create is up
+#                 (LEFTOVER-VMS); both name the clean-up command (clear-smoke)
 #   estimate      offline: the plan per set block and in total (E5, E23 with its
 #                 ablation and extras, E24, setup), USD/INR and the backstops
 #   status        one screen: phase, plan, runs done/total, ETA, last error, Ray,
@@ -182,16 +187,33 @@ on_term() {
 	exit 143
 }
 
-# cost_inr: estimate from gcp-vm-events.tsv (VM lifetimes) plus the driver.
+# cost_inr: estimate in INR of everything so far: each measured VM's life
+# (the run's and the smoke's events) at its vCPU price plus the per VM-hour
+# disk/NAT extras, and the driver since GCP started it (not since the run
+# started) at its price plus the extras. The bill stays the truth.
 cost_inr() {
-	local ev="$LAB/gcp-vm-events.tsv" start
-	start="$(cat "$RP_STATE/started" 2>/dev/null || date +%s)"
+	local ds f
+	local -a evs=()
+	for f in "$LAB_RUN/gcp-vm-events.tsv" "$LAB_SMOKE/gcp-vm-events.tsv"; do [[ -s $f ]] && evs+=("$f"); done
+	((${#evs[@]})) || evs=(/dev/null)
+	ds="$(driver_start_cached)"
 	awk -F'\t' -v now="$(date +%s)" -v p="$GCP_PRICE_VCPU_H_USD" -v pd="$GCP_PRICE_DRIVER_H_USD" \
-		-v inr="$GCP_INR_PER_USD" -v st="$start" '
-		$2 == "create" { t0[$3] = $1; cpu[$3] = $4 }
-		$2 == "delete" && ($3 in t0) { usd += cpu[$3] * ($1 - t0[$3]) / 3600 * p; delete t0[$3] }
-		END { for (n in t0) usd += cpu[n] * (now - t0[n]) / 3600 * p
-			usd += (now - st) / 3600 * pd; printf "%d", usd * inr }' "$ev" 2>/dev/null || echo 0
+		-v px="$GCP_PRICE_VM_EXTRA_H_USD" -v inr="$GCP_INR_PER_USD" -v ds="$ds" '
+		{ k = FILENAME SUBSEP $3 }
+		$2 == "create" { t0[k] = $1; cpu[k] = $4 }
+		$2 == "delete" && (k in t0) { usd += (cpu[k] * p + px) * ($1 - t0[k]) / 3600; delete t0[k] }
+		END { for (k in t0) usd += (cpu[k] * p + px) * (now - t0[k]) / 3600
+			if (ds != "") usd += (now - ds) / 3600 * (pd + px); printf "%d", usd * inr }' "${evs[@]}" || { gcp_log "cost: estimate failed"; echo 0; }
+}
+# driver_start_cached: driver_start_s, kept in $RP_STATE/driver-start-s once
+# known (the cost watch asks every few minutes); RP_DRIVER_START_S wins
+driver_start_cached() {
+	local c="$RP_STATE/driver-start-s" s
+	if [[ -n ${RP_DRIVER_START_S:-} ]]; then echo "$RP_DRIVER_START_S"; return; fi
+	if [[ -s $c ]]; then cat "$c"; return; fi
+	s="$(driver_start_s)" || { gcp_log "cost: the driver's start time is unknown; its hours are left out"; return 0; }
+	mkdir -p "$RP_STATE" && printf '%s\n' "$s" >"$c"
+	echo "$s"
 }
 
 # step <key> <kind> <command...>: once per key; up to 3 tries; every failure
@@ -621,10 +643,22 @@ status_inner() {
 	echo "BLOCKERS ${nb:-0} lines; last: $(tail -1 "$LAB/BLOCKERS.md" 2>/dev/null || echo none)"
 	[[ $BACKEND == gcp ]] && echo "COST about $(cost_inr) INR so far (estimate; stop at $GCP_COST_STOP_INR)"
 	[[ $BACKEND == gcp ]] && status_lifetimes "$now"
+	[[ $BACKEND == gcp ]] && status_vms
 	if [[ ! -f $RP_STATE/finished && -n ${tot:-} ]] && _fgt "$el" "$(_fl "$tot * $GCP_OVERRUN_FACTOR")"; then
 		echo "WARNING OVERRUN elapsed $el h is over $GCP_OVERRUN_FACTOR x the plan ($tot h): fetch and report (Step 6)"
 	fi
 	return 0
+}
+
+# status_vms: the measured VMs still up (none after the smoke's or a set's end)
+status_vms() {
+	local vms
+	if vms="$("$GCP_DIR/vms.sh" status 2>>"${GCP_LOG:-/dev/null}")"; then
+		if [[ -z $vms ]]; then echo "MEASURED-VMS none"
+		else echo "MEASURED-VMS $(awk '{ printf "%s%s (%s %s)", s, $1, $2, $3; s = ", " }' <<<"$vms")"; fi
+	else
+		echo "MEASURED-VMS unknown (listing the VMs failed)"
+	fi
 }
 
 # driver_start_s: when GCP started the driver (its --max-run-duration counts
@@ -736,14 +770,24 @@ cmd_set() {
 	echo "SET $k=$v (in $RP_ENV_FILE; every later run-paper.sh call reads it)"
 }
 
+# job_alive <name>: the job's process is still there: its pid is alive and its
+# command line is still this job's (a new Cloud Shell VM starts pids low again,
+# so a saved pid can belong to another process)
+job_alive() {
+	local pid cmd
+	pid="$(cat "$JOBS/$1.pid" 2>/dev/null || true)"
+	[[ -n $pid ]] && kill -0 "$pid" 2>/dev/null || return 1
+	cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
+	[[ $cmd == *"run-paper.sh _job $1"* ]]
+}
+
 # job_start <name>: run-paper.sh _job <name> in the background, in its own
 # session (survives the calling shell and its timeout), log appended to
 # $JOBS/<name>.log; a job of that name still running is not started twice.
 job_start() {
-	local name="$1" pid
+	local name="$1"
 	mkdir -p "$JOBS"
-	pid="$(cat "$JOBS/$name.pid" 2>/dev/null || true)"
-	if [[ -n $pid && ! -f $JOBS/$name.exit ]] && kill -0 "$pid" 2>/dev/null; then
+	if [[ ! -f $JOBS/$name.exit ]] && job_alive "$name"; then
 		echo "ALREADY-RUNNING $name (log $JOBS/$name.log)"
 		echo "Next: bash scripts/campaign/gcp/run-paper.sh wait $name"
 		return 0
@@ -769,12 +813,11 @@ job_run() {
 # wait <name> [max_s]: up to max_s seconds (default 80, under an agent's
 # 2-minute command limit); then the log's last lines and the job's state
 cmd_wait() {
-	local name="$1" max="${2:-80}" t0 pid rc
+	local name="$1" max="${2:-80}" t0 rc
 	[[ -f $JOBS/$name.log ]] || { echo "JOB $name NOT-STARTED (run: bash scripts/campaign/gcp/run-paper.sh $name)"; return 1; }
 	t0="$(date +%s)"
 	while [[ ! -f $JOBS/$name.exit ]]; do
-		pid="$(cat "$JOBS/$name.pid" 2>/dev/null || true)"
-		if [[ -z $pid ]] || ! kill -0 "$pid" 2>/dev/null; then
+		if ! job_alive "$name"; then
 			sleep 1
 			[[ -f $JOBS/$name.exit ]] && break
 			tail -n 8 "$JOBS/$name.log"
@@ -918,11 +961,77 @@ cmd_start() {
 	settings_print
 	local envs
 	envs="--setenv=GCP_LAYOUTS=$(q "$GCP_LAYOUTS") --setenv=GCP_SETS=$(q "$GCP_SETS") --setenv=GCP_SCALE_NS=$(q "$GCP_SCALE_NS") --setenv=GCP_E23_BUDGET_H=$(q "$GCP_E23_BUDGET_H") --setenv=GCP_PIN_COMMIT=$(q "$GCP_PIN_COMMIT") --setenv=GCP_COST_STOP_INR=$(q "$GCP_COST_STOP_INR") --setenv=GCP_ZONE_CENTRAL=$GCP_ZONE_CENTRAL --setenv=GCP_ZONE_EAST=$GCP_ZONE_EAST --setenv=GCP_ZONE_WEST=$GCP_ZONE_WEST --setenv=GCP_DRIVER_ZONE=$GCP_DRIVER_ZONE --setenv=RP_ON_DRIVER=1 --setenv=LAB_INHIBITED=1"
-	drv "if systemctl --user is-active -q $UNIT; then echo ALREADY-RUNNING; exit 0; fi
-systemctl --user reset-failed $UNIT 2>/dev/null || true
-systemd-run --user --unit=$UNIT --collect $envs bash \$HOME/Pipedpeer/scripts/campaign/gcp/run-paper.sh _inner $mode && echo STARTED $mode"
-	notes "START $mode asked"
+	local rc=0
+	drv "RP_ON_DRIVER=1 bash \$HOME/Pipedpeer/scripts/campaign/gcp/run-paper.sh _start $mode $envs" || rc=$?
+	notes "START $mode asked, exit $rc"
+	if ((rc != 0)); then echo "NOT-STARTED $mode (exit $rc): see the lines above"; return "$rc"; fi
 	echo "Check progress with: bash scripts/campaign/gcp/run-paper.sh status"
+}
+
+# start_unit <mode> [--setenv=...]: on the driver, the unit for <mode> unless
+# it may not start now. Refused (exit 3): the unit is busy with the other
+# tree (the smoke still running when the run is asked), or this tree has not
+# started yet and a measured VM is up that it did not create (a smoke that
+# died before its end leaves its VMs, with the smoke's zones and backstop).
+# A tree that has started resumes; vms.sh replaces a VM whose labels differ.
+start_unit() {
+	local mode="$1" busy left
+	shift
+	if systemctl --user is-active -q "$UNIT"; then
+		busy="$(active_tree)"
+		if [[ $busy == "$mode" ]]; then echo "ALREADY-RUNNING $mode"; return 0; fi
+		if [[ $busy == smoke ]]; then
+			echo "SMOKE-STILL-RUNNING the smoke is still running on the driver (unit $UNIT); the run does not start beside it."
+			echo "Wait for the smoke (status), or, when our reply says to start the run anyway, first run: bash scripts/campaign/gcp/run-paper.sh clear-smoke"
+		else
+			echo "RUN-RUNNING the run is running on the driver (unit $UNIT); a smoke never starts beside it."
+		fi
+		return 3
+	fi
+	use_tree "$mode"
+	if [[ ! -f $RP_STATE/started ]]; then
+		left="$(leftover_vms)" || { echo "CANNOT-LIST-VMS listing the measured VMs failed; nothing started (try again)"; return 1; }
+		if [[ -n $left ]]; then
+			echo "LEFTOVER-VMS the $mode does not start: these measured VMs are up and it did not create them:"
+			printf '  %s\n' "$left"
+			echo "Delete them with: bash scripts/campaign/gcp/run-paper.sh clear-smoke   then start the $mode again"
+			return 3
+		fi
+	fi
+	systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+	systemd-run --user --unit="$UNIT" --collect "$@" bash "$GCP_DIR/run-paper.sh" _inner "$mode" || { echo "START-FAILED systemd-run exited non-zero"; return 1; }
+	echo "STARTED $mode"
+}
+# leftover_vms: our VMs that are up while this tree's events do not show them
+# created (and not deleted since), one "name zone status" line each
+leftover_vms() {
+	local alive vms name zone st _ip
+	alive="$(awk -F'\t' '$2 == "create" { a[$3] = 1 } $2 == "delete" { delete a[$3] } END { for (n in a) print n }' "$LAB/gcp-vm-events.tsv" 2>/dev/null || true)"
+	vms="$("$GCP_DIR/vms.sh" status)" || return 1
+	while read -r name zone st _ip; do
+		[[ -n $name ]] || continue
+		grep -qxF "$name" <<<"$alive" || echo "$name $zone $st"
+	done <<<"$vms"
+}
+# clear_smoke: on the driver: stop the smoke if its unit runs and delete every
+# measured VM (in the smoke's events); refused once the run has started
+clear_smoke() {
+	local left
+	if [[ -f $STATE_RUN/started ]]; then
+		echo "REFUSED clear-smoke: the run has started on this driver; the VMs are the run's (see status). Nothing changed."
+		return 3
+	fi
+	if systemctl --user is-active -q "$UNIT"; then
+		systemctl --user stop "$UNIT" || { echo "CLEAR-SMOKE-FAILED stopping the unit $UNIT failed; run clear-smoke again"; return 1; }
+		mkdir -p "$STATE_SMOKE"
+		echo "STOPPED by clear-smoke $(date -u +%FT%TZ)" >"$STATE_SMOKE/phase"
+		echo "SMOKE-STOPPED unit $UNIT"
+	fi
+	use_tree smoke
+	"$GCP_DIR/vms.sh" delete --measured || { echo "CLEAR-SMOKE-FAILED deleting the measured VMs failed; run clear-smoke again"; return 1; }
+	left="$("$GCP_DIR/vms.sh" status)" || { echo "CLEAR-SMOKE-FAILED listing the VMs failed; run clear-smoke again"; return 1; }
+	if [[ -n $left ]]; then echo "CLEAR-SMOKE-FAILED still up: $left; run clear-smoke again"; return 1; fi
+	echo "CLEAR-SMOKE-OK no measured VM is left; the run can start"
 }
 
 # fetch_job: pack on the driver (the run goes on), copy, check size and
@@ -1003,6 +1112,11 @@ case "${1:-}" in
 	smoke | run)
 		on_cloud && cloud_check
 		cmd_start "$1" ;;
+	clear-smoke)
+		if [[ $BACKEND == local ]]; then echo "CLEAR-SMOKE-OK (local backend: no cloud VMs)"; exit 0; fi
+		if [[ ${RP_ON_DRIVER:-0} == 1 ]]; then clear_smoke; exit; fi
+		cloud_check
+		drv "RP_ON_DRIVER=1 bash \$HOME/Pipedpeer/scripts/campaign/gcp/run-paper.sh _clear_smoke" ;;
 	estimate) gcp_plan "${2:-run}" ;;
 	status)
 		if [[ $BACKEND == local || ${RP_ON_DRIVER:-0} == 1 ]]; then status_inner "${2:-}"
@@ -1027,6 +1141,8 @@ case "${1:-}" in
 	set) cmd_set "${2:-}" ;;
 	settings) settings_print ;;
 	_inner) inner "${2:?_inner smoke|run}" ;;
+	_start) shift; start_unit "$@" ;;
+	_clear_smoke) clear_smoke ;;
 	_status) status_inner "${2:-}" ;;
 	_pack) pack_inner ;;
 	_job) job_run "${2:?_job up|fetch|down}" ;;

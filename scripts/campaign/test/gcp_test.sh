@@ -29,7 +29,7 @@ newcase() {
 	export PATH="$T/bin:$ORIG_PATH"
 	# a row starts clean: no driver-side switches left over from an earlier
 	# stubcamp row (RP_ON_DRIVER=1 would run driver commands here), own HOME
-	unset RP_ON_DRIVER RP_STATE RP_CAMPAIGN_DIR RP_COST_POLL_S
+	unset RP_ON_DRIVER RP_STATE RP_CAMPAIGN_DIR RP_COST_POLL_S RP_DRIVER_START_S
 	mkdir -p "$T/home"
 	export HOME="$T/home"
 	export LAB_RESULTS="$T/lab" GCP_PROJECT=demo GCP_LOG="$T/gcp.log" GCP_PIN_COMMIT=abc123
@@ -41,8 +41,8 @@ newcase() {
 	cat >"$T/bin/gcloud" <<'FAKEG'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE/calls"
-zone="" type=""
-for a in "$@"; do case "$a" in --zone=*) zone="${a#--zone=}" ;; --machine-type=*) type="${a#--machine-type=}" ;; esac; done
+zone="" type="" labels=""
+for a in "$@"; do case "$a" in --zone=*) zone="${a#--zone=}" ;; --machine-type=*) type="${a#--machine-type=}" ;; --labels=*) labels="${a#--labels=}" ;; esac; done
 case "$1 $2 $3" in
 "config get project") if [[ -f $FAKE/project ]]; then cat "$FAKE/project"; else echo demo; fi ;;
 "auth print-access-token"*) [[ -f $FAKE/noauth ]] && { echo "ERROR: (gcloud.auth.print-access-token) no credentialed accounts" >&2; exit 1; } ;;
@@ -59,12 +59,21 @@ case "$1 $2 $3" in
 "compute routers nats")
 	case "$4" in list) cat "$FAKE/nats" ;; create) echo "$5" >>"$FAKE/nats" ;; esac ;;
 "services list --enabled") cat "$FAKE/services" 2>/dev/null ;;
-"compute instances list") cat "$FAKE/instances" ;;
+"compute instances list")
+	# a --format naming labels.<key> gets name, zone, then each label's value
+	# (empty when the VM has none), as gcloud's value() projection prints them
+	fmt=""; for a in "$@"; do case "$a" in --format=*) fmt="${a#--format=}" ;; esac; done
+	if [[ $fmt == *labels.* ]]; then
+		keys="$(grep -o 'labels\.[a-z_-]*' <<<"$fmt" | sed 's/^labels\.//' | paste -sd' ')"
+		awk -F'\t' -v keys="$keys" '{ n = split(keys, k, " "); split("", l); m = split($5, p, ",")
+			for (i = 1; i <= m; i++) { split(p[i], kv, "="); l[kv[1]] = kv[2] }
+			line = $1 "\t" $2; for (i = 1; i <= n; i++) line = line "\t" l[k[i]]; print line }' "$FAKE/instances"
+	else cut -f1-4 "$FAKE/instances"; fi ;;
 "compute instances create")
 	shift 3
 	for a in "$@"; do case "$a" in --*) ;; *)
 		n=$(($(wc -l <"$FAKE/instances") + 10))
-		printf '%s\t%s\t10.80.1.%s\tRUNNING\n' "$a" "$zone" "$n" >>"$FAKE/instances"
+		printf '%s\t%s\t10.80.1.%s\tRUNNING\t%s\n' "$a" "$zone" "$n" "$labels" >>"$FAKE/instances"
 		printf '%s\t%s\n' "$a" "$zone" >>"$FAKE/disks" ;; esac; done ;;
 "compute instances delete")
 	shift 3
@@ -300,7 +309,9 @@ EOF
 	done
 	printf 'echo "id,ip,iperf_mbps,rtt_avg_ms,rtt_mdev_ms,tcp4242,doctor_ok" >"$LAB_RESULTS/network.csv"\n' >"$T/hook-network"
 	printf 'echo "PREFLIGHT pc04 FAIL ram: 3.8 GiB, a worker needs 4 GiB" >"$LAB_RESULTS/preflight.txt"; exit 1\n' >"$T/hook-preflight"
-	export RP_CAMPAIGN_DIR="$S" RP_ON_DRIVER=1 RP_STATE="$T/state" RP_SHAPE_SHOW_CMD=true RP_COST_POLL_S=1
+	# the driver started with the run (the cost estimate counts its hours)
+	RP_DRIVER_START_S="$(date +%s)"
+	export RP_CAMPAIGN_DIR="$S" RP_ON_DRIVER=1 RP_STATE="$T/state" RP_SHAPE_SHOW_CMD=true RP_COST_POLL_S=1 RP_DRIVER_START_S
 }
 nsteps() { grep -c -- "$1" "$T/steps.log" || true; }
 
@@ -576,6 +587,9 @@ else bad "overhead smoke" "rc=$rc ov=$(grep '^overhead' "$T/steps.log") e23=$(ns
 # FIX-5 rows (review of the hand-over): gcp_fix5_rows.sh
 # shellcheck source=scripts/campaign/test/gcp_fix5_rows.sh
 source "$(dirname "${BASH_SOURCE[0]}")/gcp_fix5_rows.sh"
+# FIX-6 rows (second review of the hand-over): gcp_fix6_rows.sh
+# shellcheck source=scripts/campaign/test/gcp_fix6_rows.sh
+source "$(dirname "${BASH_SOURCE[0]}")/gcp_fix6_rows.sh"
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 ((fail == 0))
